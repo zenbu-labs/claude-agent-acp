@@ -1,0 +1,215 @@
+# Applies new upstream commits to main, one batch per run (fork/sync.mjs).
+# A batch stops at an upstream release, and pushing it dispatches the matching
+# release (zenbu-release.yml). When upstream has more commits, the run
+# dispatches itself again.
+#
+# The sync job runs the agent with read-only repository access and hands its
+# commit to the push job as a git bundle. The push job checks the commit
+# leaves .github/ and fork/ alone before pushing it.
+#
+# While an issue labeled sync-blocked is open, scheduled runs skip, so a stuck
+# sync doesn't re-run the agent every 15 minutes. Close the issue (or run this
+# workflow by hand) to retry.
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      status: ${{ steps.sync.outputs.status }}
+      release: ${{ steps.sync.outputs.release }}
+      remaining: ${{ steps.sync.outputs.remaining }}
+      upstream_sha: ${{ steps.sync.outputs.upstream_sha }}
+      upstream_version: ${{ steps.sync.outputs.upstream_version }}
+      base_sha: ${{ steps.sync.outputs.base_sha }}
+    steps:
+      - name: Skip while a sync is blocked
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          open="$(gh issue list --label sync-blocked --state open --json number --jq length)"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$open" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "An open sync-blocked issue pauses scheduled syncs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: steps.gate.outputs.skip != 'true'
+        with:
+          node-version: "lts/*"
+          check-latest: true
+
+      - name: Fetch upstream
+        if: steps.gate.outputs.skip != 'true'
+        run: |
+          repo="$(jq -r .repo fork/upstream.json)"
+          branch="$(jq -r .branch fork/upstream.json)"
+          git remote add upstream "https://github.com/$repo.git"
+          git fetch --no-tags upstream "$branch"
+          echo "UPSTREAM_REF=upstream/$branch" >> "$GITHUB_ENV"
+
+      - name: Install the sync tooling
+        if: steps.gate.outputs.skip != 'true'
+        run: npm ci --prefix fork
+
+      - name: Sync
+        id: sync
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SYNC_MODEL: ${{ vars.SYNC_MODEL }}
+          SYNC_MAX_BUDGET_USD: ${{ vars.SYNC_MAX_BUDGET_USD }}
+          SYNC_REPORT: ${{ runner.temp }}/sync/report.md
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          mkdir -p "$RUNNER_TEMP/sync"
+          node fork/sync.mjs
+
+      - name: Bundle the sync commit
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          git branch -f sync-result HEAD
+          git bundle create "$RUNNER_TEMP/sync/sync.bundle" sync-result "^${{ steps.sync.outputs.base_sha }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.sync.outputs.changed == 'true'
+        with:
+          name: sync-result
+          path: ${{ runner.temp }}/sync/
+          retention-days: 7
+
+  push:
+    name: Push
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      BASE: ${{ needs.sync.outputs.base_sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sync-result
+          path: ${{ runner.temp }}/sync
+
+      - name: Check the sync commit
+        run: |
+          git fetch "$RUNNER_TEMP/sync/sync.bundle" sync-result:sync-result
+          if [ "$(git rev-parse sync-result^)" != "$BASE" ] || [ "$(git rev-list --count "$BASE..sync-result")" != 1 ]; then
+            echo "::error::The bundle is not one commit on top of $BASE."
+            exit 1
+          fi
+          owned="$(git diff --name-only "$BASE" sync-result | grep -E '^(\.github/|fork/)' | grep -vx 'fork/upstream.json' || true)"
+          if [ -n "$owned" ]; then
+            echo "::error::The sync commit changes fork-owned files: $owned"
+            exit 1
+          fi
+
+      - name: Push to main
+        if: needs.sync.outputs.status == 'ok'
+        # Fails without forcing if main moved during the sync; the next run redoes it.
+        run: git push origin "sync-result:refs/heads/main"
+
+      - name: Release
+        if: needs.sync.outputs.status == 'ok'
+        env:
+          CHANNEL: ${{ needs.sync.outputs.release == 'true' && 'upstream' || 'preview' }}
+        run: |
+          gh workflow run zenbu-release.yml --ref main -f channel="$CHANNEL" -f ref="$(git rev-parse sync-result)"
+
+      - name: Close the sync-blocked issue
+        if: needs.sync.outputs.status == 'ok'
+        run: |
+          for n in $(gh issue list --label sync-blocked --state open --json number --jq '.[].number'); do
+            # fixme: placeholder copy
+            gh issue close "$n" --comment "Upstream sync is unblocked: $RUN_URL"
+          done
+
+      - name: Continue with the next batch
+        if: needs.sync.outputs.status == 'ok' && needs.sync.outputs.remaining == 'true'
+        run: gh workflow run zenbu-sync.yml --ref main
+
+      - name: Report the blocked sync
+        if: needs.sync.outputs.status == 'blocked'
+        run: |
+          git push --force origin "sync-result:refs/heads/sync-blocked"
+          # fixme: placeholder copy
+          {
+            cat "$RUNNER_TEMP/sync/report.md"
+            echo
+            echo "The agent's attempt is on the \`sync-blocked\` branch. Fix main (or push the resolved sync commit to main yourself), then close this issue to resume scheduled syncs."
+            echo
+            echo "Run: $RUN_URL"
+          } > "$RUNNER_TEMP/issue.md"
+          open="$(gh issue list --label sync-blocked --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file "$RUNNER_TEMP/issue.md"
+          else
+            # fixme: placeholder copy
+            gh issue create --label sync-blocked --title "Upstream sync is blocked" --body-file "$RUNNER_TEMP/issue.md"
+          fi
+
+  report-failure:
+    name: Report a failed run
+    needs: sync
+    if: failure() && needs.sync.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          open="$(gh issue list --label sync-blocked --state open --json number --jq '.[0].number // empty')"
+          # fixme: placeholder copy
+          body="The upstream sync run failed before it could make a commit: $RUN_URL"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            # fixme: placeholder copy
+            gh issue create --label sync-blocked --title "Upstream sync is blocked" --body "$body"
+          fi

@@ -1,0 +1,420 @@
+import { describe, expect, it, vi } from "vitest";
+import type { SessionNotification } from "@agentclientprotocol/sdk/unstable";
+import {
+  AUTO_MODE_FALLBACK,
+  resolveInitialPermissionMode,
+  type SessionMode,
+  SessionModeManager,
+} from "../session-mode.js";
+
+const SESSION_ID = "session-1";
+
+function createSession(overrides: Partial<SessionMode> = {}): SessionMode {
+  return {
+    query: { setPermissionMode: vi.fn() },
+    modes: {
+      currentModeId: "default",
+      availableModes: [
+        { id: "default", name: "Manual" },
+        { id: "acceptEdits", name: "Accept edits" },
+        { id: "plan", name: "Plan" },
+        { id: "auto", name: "Auto" },
+      ],
+    },
+    models: { currentModelId: "opus" },
+    modelInfos: [{ value: "opus", displayName: "Opus", description: "", supportsAutoMode: true }],
+    ...overrides,
+  };
+}
+
+function createNotifications(updates: SessionNotification[]) {
+  return {
+    sessionUpdate: vi.fn(async (update: SessionNotification) => {
+      updates.push(update);
+    }),
+    logError: vi.fn(),
+  };
+}
+
+function createManager(
+  session: SessionMode | undefined,
+  updates: SessionNotification[] = [],
+  options: { supportsNotices?: boolean } = {},
+) {
+  const notifications = createNotifications(updates);
+  const updateConfigOption = vi.fn();
+  const manager = new SessionModeManager({
+    ...notifications,
+    getSession: () => session,
+    sessionEndedMessage: "start a new session",
+    updateConfigOption,
+    ...(options.supportsNotices !== undefined
+      ? { supportsNotices: () => options.supportsNotices! }
+      : {}),
+  });
+  return { manager, notifications, updateConfigOption };
+}
+
+describe("session mode", () => {
+  it("applies a valid mode to the SDK query", async () => {
+    const session = createSession();
+    const { manager } = createManager(session);
+    await expect(manager.selectMode(SESSION_ID, "plan")).resolves.toBe("plan");
+    expect(session.query.setPermissionMode).toHaveBeenCalledWith("plan");
+  });
+
+  it("rejects invalid and unavailable modes before touching the query", async () => {
+    const session = createSession();
+    const { manager } = createManager(session);
+    await expect(manager.selectMode(SESSION_ID, "future")).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining("Invalid Mode"),
+    });
+    await expect(manager.selectMode(SESSION_ID, "bypassPermissions")).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining("Mode bypassPermissions is not available in this session"),
+    });
+    expect(session.query.setPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it("detects model-specific Auto availability", () => {
+    const session = createSession({
+      modelInfos: [
+        { value: "opus", displayName: "Opus", description: "", supportsAutoMode: true },
+        { value: "haiku", displayName: "Haiku", description: "" },
+      ],
+    });
+    const { manager } = createManager(session);
+    expect(manager.effectiveMode(session, "auto")).toBe("auto");
+    session.models.currentModelId = "haiku";
+    expect(manager.effectiveMode(session, "auto")).toBe("acceptEdits");
+    session.models.currentModelId = "unknown";
+    expect(manager.effectiveMode(session, "auto")).toBe("auto");
+  });
+
+  it("falls Auto back to Accept edits and warns only once per session", async () => {
+    const updates: SessionNotification[] = [];
+    const session = createSession({
+      models: { currentModelId: "haiku" },
+      modelInfos: [{ value: "haiku", displayName: "Haiku", description: "" }],
+    });
+    const { manager } = createManager(session, updates);
+
+    await expect(manager.selectMode(SESSION_ID, "auto")).resolves.toBe(AUTO_MODE_FALLBACK);
+    await manager.selectMode(SESSION_ID, "auto");
+
+    expect(session.query.setPermissionMode).toHaveBeenCalledTimes(2);
+    expect(session.query.setPermissionMode).toHaveBeenCalledWith("acceptEdits");
+    expect(
+      updates.filter((notification) => notification.update.sessionUpdate === "agent_message_chunk"),
+    ).toHaveLength(1);
+    expect(updates[0].update).toEqual({
+      sessionUpdate: "agent_message_chunk",
+      content: {
+        type: "text",
+        text: "\n\n> **Auto mode unavailable:** the selected model does not support Auto mode; using Accept edits instead.\n\n",
+      },
+    });
+  });
+
+  it("warns about the Auto fallback as a live notice when the client can present one", async () => {
+    const updates: SessionNotification[] = [];
+    const session = createSession({
+      models: { currentModelId: "haiku" },
+      modelInfos: [{ value: "haiku", displayName: "Haiku", description: "" }],
+    });
+    const { manager } = createManager(session, updates, { supportsNotices: true });
+
+    await expect(manager.selectMode(SESSION_ID, "auto")).resolves.toBe(AUTO_MODE_FALLBACK);
+    await manager.selectMode(SESSION_ID, "auto");
+
+    expect(updates.map((notification) => notification.update)).toEqual([
+      {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: "Auto mode unavailable",
+        description: "The selected model does not support Auto mode; using Accept edits instead.",
+      },
+    ]);
+  });
+
+  it("handles setSessionMode and publishes the updated config option", async () => {
+    const updates: SessionNotification[] = [];
+    const session = createSession();
+    const { manager, notifications, updateConfigOption } = createManager(session, updates);
+
+    await manager.setSessionMode({ sessionId: SESSION_ID, modeId: "plan" });
+
+    expect(updateConfigOption).toHaveBeenCalledWith(SESSION_ID, "mode", "plan");
+    expect(notifications.sessionUpdate).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: expect.objectContaining({ sessionUpdate: "current_mode_update" }),
+      }),
+    );
+  });
+
+  it.each([
+    {
+      name: "records the mode that Claude Code names, not the one asked for",
+      // What Claude Code 2.1.333 answers, with another mode than the request's.
+      answer: { mode: "auto" },
+      inEffect: "auto",
+    },
+    { name: "keeps the mode asked for when Claude Code names none", answer: undefined },
+    {
+      name: "keeps the mode asked for when the session does not offer the named one",
+      answer: { mode: "bypassPermissions" },
+    },
+  ])("$name", async ({ answer, inEffect = "acceptEdits" }) => {
+    const session = createSession();
+    vi.mocked(session.query.setPermissionMode).mockResolvedValue(answer as never);
+    const updates: SessionNotification[] = [];
+    const { manager, updateConfigOption } = createManager(session, updates);
+
+    await manager.setSessionMode({ sessionId: SESSION_ID, modeId: "acceptEdits" });
+
+    expect(session.query.setPermissionMode).toHaveBeenCalledExactlyOnceWith("acceptEdits");
+    expect(updateConfigOption).toHaveBeenCalledWith(SESSION_ID, "mode", inEffect);
+    // The client hears of a mode other than the one it set.
+    expect(updates).toEqual(
+      inEffect === "acceptEdits"
+        ? []
+        : [
+            {
+              sessionId: SESSION_ID,
+              update: { sessionUpdate: "current_mode_update", currentModeId: inEffect },
+            },
+          ],
+    );
+  });
+
+  it.each([
+    {
+      name: "records a mode that Claude Code reports, and tells the client",
+      reported: "plan",
+      recorded: "plan",
+    },
+    { name: "changes nothing for a report of the recorded mode", reported: "default" },
+    {
+      name: "logs a reported mode that the session does not offer, and keeps the recorded one",
+      reported: "dontAsk",
+      logged: true,
+    },
+    {
+      name: "changes nothing for a report from a query that the session no longer runs on",
+      reported: "plan",
+      fromFormerQuery: true,
+    },
+  ] as const)("$name", async ({ reported, recorded, logged = false, fromFormerQuery = false }) => {
+    const session = createSession();
+    const updates: SessionNotification[] = [];
+    const { manager, notifications, updateConfigOption } = createManager(session, updates);
+
+    await manager.modeReported(SESSION_ID, fromFormerQuery ? createSession() : session, reported);
+
+    expect(updates).toEqual(
+      recorded
+        ? [
+            {
+              sessionId: SESSION_ID,
+              update: { sessionUpdate: "current_mode_update", currentModeId: recorded },
+            },
+          ]
+        : [],
+    );
+    expect(updateConfigOption.mock.calls).toEqual(recorded ? [[SESSION_ID, "mode", recorded]] : []);
+    expect(notifications.logError).toHaveBeenCalledTimes(logged ? 1 : 0);
+  });
+
+  it("rejects missing and closed sessions", async () => {
+    await expect(
+      createManager(undefined).manager.setSessionMode({ sessionId: SESSION_ID, modeId: "plan" }),
+    ).rejects.toMatchObject({ code: -32002, data: { sessionId: SESSION_ID } });
+
+    await expect(
+      createManager(createSession({ queryClosed: true })).manager.setSessionMode({
+        sessionId: SESSION_ID,
+        modeId: "plan",
+      }),
+    ).rejects.toThrow("start a new session");
+  });
+
+  it("omits bypassPermissions from the catalog when bypass capability is disabled", async () => {
+    const setPermissionMode = vi.fn();
+    const { manager } = createManager(undefined);
+    const result = await manager.initialize({
+      query: { setPermissionMode },
+      requestedMode: "default",
+      currentModelId: "opus",
+      allowBypass: false,
+      allowAuto: true,
+    });
+
+    expect(result.modes.availableModes.map((mode) => mode.id)).not.toContain("bypassPermissions");
+  });
+
+  it("initializes the stable mode catalog and falls unsupported Auto back", async () => {
+    const setPermissionMode = vi.fn();
+    const { manager, notifications } = createManager(undefined);
+    const result = await manager.initialize({
+      query: { setPermissionMode },
+      requestedMode: "auto",
+      currentModelInfo: { value: "haiku", displayName: "Haiku", description: "" },
+      currentModelId: "haiku",
+      allowBypass: true,
+      allowAuto: true,
+    });
+
+    expect(result.modes.currentModeId).toBe("acceptEdits");
+    expect(result.modes.availableModes.map((mode) => mode.id)).toEqual(
+      expect.arrayContaining(["default", "acceptEdits", "plan", "auto"]),
+    );
+    expect(result.autoModeFallbackWarningPending).toBe(true);
+    expect(setPermissionMode).toHaveBeenCalledWith("acceptEdits");
+    expect(notifications.logError).toHaveBeenCalledWith(expect.stringContaining("falling back"));
+  });
+
+  it("starts a built-in Auto default in Manual on a model without Auto", async () => {
+    const setPermissionMode = vi.fn();
+    const { manager } = createManager(undefined);
+    const result = await manager.initialize({
+      query: { setPermissionMode },
+      requestedMode: "auto",
+      builtInDefault: true,
+      currentModelInfo: { value: "haiku", displayName: "Haiku", description: "" },
+      currentModelId: "haiku",
+      allowBypass: true,
+      allowAuto: true,
+    });
+
+    expect(result.modes.currentModeId).toBe("default");
+    expect(result.autoModeFallbackWarningPending).toBe(false);
+    expect(setPermissionMode).toHaveBeenCalledWith("default");
+  });
+
+  it("keeps mode state and its config option synchronized", () => {
+    const session = {
+      ...createSession(),
+      configOptions: [SessionModeManager.configOption(createSession().modes)],
+    };
+    createManager(session).manager.syncConfig(session, "plan");
+
+    expect(session.modes.currentModeId).toBe("plan");
+    expect(session.configOptions[0].currentValue).toBe("plan");
+  });
+
+  it("remembers the mode the session left when it entered plan mode", () => {
+    const session = {
+      ...createSession(),
+      configOptions: [SessionModeManager.configOption(createSession().modes)],
+    };
+    const { manager } = createManager(session);
+
+    manager.syncConfig(session, "bypassPermissions");
+    manager.syncConfig(session, "plan");
+    expect(session.prePlanMode).toBe("bypassPermissions");
+
+    // A repeated plan sync (e.g. EnterPlanMode while already planning) keeps it.
+    manager.syncConfig(session, "plan");
+    expect(session.prePlanMode).toBe("bypassPermissions");
+
+    manager.syncConfig(session, "auto");
+    expect(session.prePlanMode).toBeUndefined();
+  });
+
+  it("reconciles Auto after a model switch", async () => {
+    const session = createSession();
+    session.modes.currentModeId = "auto";
+    const { manager } = createManager(session);
+
+    await expect(
+      manager.reconcileForModel(session, {
+        value: "haiku",
+        displayName: "Haiku",
+        description: "",
+      }),
+    ).resolves.toBe(true);
+    expect(session.modes.currentModeId).toBe("acceptEdits");
+    expect(session.query.setPermissionMode).toHaveBeenCalledWith("acceptEdits");
+  });
+});
+
+describe("resolveInitialPermissionMode", () => {
+  const logger = () => ({ error: vi.fn() });
+  const initialMode = (
+    sources: Parameters<typeof resolveInitialPermissionMode>[0],
+    log: { error: (...args: unknown[]) => void },
+    allowBypass: boolean,
+    allowAuto = true,
+  ) => resolveInitialPermissionMode(sources, log, { allowBypass, allowAuto }).mode;
+
+  it.each([
+    { allowAuto: true, expected: "auto" },
+    { allowAuto: false, expected: "default" },
+  ])(
+    "starts in $expected without defaultMode when allowAuto is $allowAuto",
+    ({ allowAuto, expected }) => {
+      expect(resolveInitialPermissionMode({}, logger(), { allowBypass: true, allowAuto })).toEqual({
+        mode: expected,
+        builtInDefault: true,
+      });
+    },
+  );
+
+  it("falls back to defaultMode for a resumed auto when Auto is disabled", () => {
+    expect(initialMode({ resumed: "auto", defaultMode: "plan" }, logger(), true, false)).toBe(
+      "plan",
+    );
+  });
+
+  it("uses defaultMode when nothing else is given", () => {
+    expect(initialMode({ defaultMode: "plan" }, logger(), true)).toBe("plan");
+  });
+
+  it.each(["default", "acceptEdits", "plan", "auto", "bypassPermissions"])(
+    "continues in the supported restored mode %s instead of defaultMode",
+    (resumed) => {
+      expect(initialMode({ resumed, defaultMode: "dontAsk" }, logger(), true)).toBe(resumed);
+    },
+  );
+
+  it("lets an explicit mode win over the resumed transcript", () => {
+    expect(
+      initialMode(
+        { explicit: "acceptEdits", resumed: "bypassPermissions", defaultMode: "plan" },
+        logger(),
+        true,
+      ),
+    ).toBe("acceptEdits");
+  });
+
+  it("falls back to defaultMode when bypass is not available now", () => {
+    const log = logger();
+    expect(initialMode({ resumed: "bypassPermissions", defaultMode: "plan" }, log, false)).toBe(
+      "plan",
+    );
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('"bypassPermissions"'));
+  });
+
+  it.each(["warp", "dontAsk"])("falls back to defaultMode for resumed mode %s", (resumed) => {
+    expect(initialMode({ resumed, defaultMode: "acceptEdits" }, logger(), true)).toBe(
+      "acceptEdits",
+    );
+  });
+
+  it.each([
+    { defaultMode: "plan", allowBypass: true, expected: "plan" },
+    { defaultMode: "bypassPermissions", allowBypass: true, expected: "bypassPermissions" },
+    { defaultMode: "bypassPermissions", allowBypass: false, expected: "default" },
+    { defaultMode: "dontAsk", allowBypass: true, expected: "default" },
+    { defaultMode: "warp", allowBypass: true, expected: "default" },
+    { defaultMode: undefined, allowBypass: true, expected: "auto" },
+  ])(
+    "uses available settings fallback $defaultMode for an unavailable restored mode",
+    ({ defaultMode, allowBypass, expected }) => {
+      expect(initialMode({ resumed: "dontAsk", defaultMode }, logger(), allowBypass)).toBe(
+        expected,
+      );
+    },
+  );
+});

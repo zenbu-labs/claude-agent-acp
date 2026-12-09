@@ -1,0 +1,132 @@
+# Publishes the fork to npm and makes its GitHub release. npm's trusted
+# publisher is bound to this file and the `release` environment.
+#
+# Channels (version scheme in fork/version.mjs):
+#   upstream: mirror of an upstream release. zenbu-sync.yml dispatches it when it
+#             pushes the sync commit of an upstream release. Idempotent.
+#   stable:   a fork release ahead of upstream. Run by hand.
+#   preview:  every push to main (the push trigger covers human merges; the sync
+#             job dispatches it for its own pushes, which don't trigger workflows).
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: upstream, stable or preview
+        required: true
+        default: stable
+        type: choice
+        options: [stable, preview, upstream]
+      ref:
+        description: Commit or branch to publish
+        required: true
+        default: main
+        type: string
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  PACKAGE: ${{ vars.NPM_PACKAGE || '@zenbu-labs/claude-agent-acp' }}
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "lts/*"
+          check-latest: true
+          registry-url: "https://registry.npmjs.org"
+
+      - run: npm ci
+
+      - name: Pick the version
+        id: version
+        env:
+          CHANNEL: ${{ inputs.channel || 'preview' }}
+        run: |
+          version="$(node fork/version.mjs "$PACKAGE" "$CHANNEL")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          if [ -z "$version" ]; then
+            echo "This upstream release is already published." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Publishing \`$PACKAGE@$version\` ($CHANNEL) from \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Only the tarball gets the fork's name and version; package.json on main
+      # keeps upstream's, so syncs never conflict on them.
+      - name: Rename and version the package
+        if: steps.version.outputs.version != ''
+        run: |
+          repo_url="https://github.com/$GITHUB_REPOSITORY"
+          npm pkg set \
+            name="$PACKAGE" \
+            version="${{ steps.version.outputs.version }}" \
+            repository.url="git+$repo_url.git" \
+            homepage="$repo_url#readme" \
+            bugs.url="$repo_url/issues"
+
+      - run: npm run build
+        if: steps.version.outputs.version != ''
+
+      - name: Publish
+        if: steps.version.outputs.version != ''
+        env:
+          # Only for the first publish, before the trusted publisher exists.
+          # Once it does, delete the NPM_TOKEN secret and npm uses OIDC.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ steps.version.outputs.channel == 'preview' && 'preview' || 'latest' }}
+        run: npm publish --access public --provenance --tag "$TAG"
+
+  github-release:
+    name: Tag and release
+    needs: publish
+    if: needs.publish.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.publish.outputs.version }}
+      SHA: ${{ needs.publish.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.publish.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Tag the preview
+        if: needs.publish.outputs.channel == 'preview'
+        run: gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$SHA"
+
+      - name: Create the GitHub release
+        if: needs.publish.outputs.channel != 'preview'
+        run: |
+          node fork/release-notes.mjs "$SHA" > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --target "$SHA" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

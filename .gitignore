@@ -1,0 +1,8 @@
+node_modules
+dist
+.DS_Store
+.claude/*.local.*
+CLAUDE.local.md
+.idea/
+dist-bin
+/scratch/
