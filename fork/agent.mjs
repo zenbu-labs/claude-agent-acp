@@ -26,13 +26,18 @@ Before finishing, run and get passing: \`npm ci\`, \`npm run format:check\`, \`n
 const OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["status", "summary"],
+  required: ["status", "semanticMerge", "summary"],
   properties: {
     status: { type: "string", enum: ["resolved", "blocked"] },
+    semanticMerge: {
+      type: "boolean",
+      description:
+        "True when you changed anything beyond the plain 3-way merge (resolved a conflict, or adapted a fork patch or upstream code). False when the plain merge was already right.",
+    },
     summary: {
       type: "string",
       description:
-        "What you changed beyond the plain merge and why, in a few short lines. For blocked: what stops the sync and what a human should decide.",
+        "A few short lines. If semanticMerge: what you changed beyond the plain merge and why. If not: why this upstream commit and the fork patches don't interact. For blocked: what stops the sync and what a human should decide.",
     },
   },
 };
@@ -50,7 +55,8 @@ export async function runSyncAgent({
     `New upstream commit (TARGET): ${target}`,
     `Fork main before this sync (OURS): ${ourHead}. Its non-fork content equals BASE plus the fork patches.`,
     "",
-    "The working tree holds OURS with the BASE..TARGET upstream changes applied by a 3-way merge.",
+    "TARGET is the single upstream commit after BASE. The working tree holds OURS with that commit applied by a plain 3-way merge.",
+    "Decide whether this commit needs a semantic merge with the fork patches, and if so, do it. Review every commit this way, including small ones, dependency bumps and release commits.",
     "",
     "Useful commands:",
     `- Upstream commits: git log --first-parent --format='%h %s' ${base}..${target}`,
@@ -60,7 +66,7 @@ export async function runSyncAgent({
     "",
     forkPatchFiles.length
       ? `Files the fork patches touch:\n${forkPatchFiles.map((f) => `- ${f}`).join("\n")}`
-      : "The fork has no patches outside .github/ and fork/.",
+      : "The fork has no patches outside .github/ and fork/ yet, so the plain merge should already be right. Confirm it and finish.",
     "",
     conflicts.length
       ? `Files with conflicts:\n${conflicts.map((f) => `- ${f}`).join("\n")}`

@@ -1,4 +1,4 @@
-// Applies the next batch of upstream commits to the fork as one commit.
+// Applies the next upstream commit to the fork as one commit.
 //
 // Run from a clean checkout of the fork's main with the upstream branch fetched
 // to UPSTREAM_REF (default `upstream/main`). It never pushes. The commit it
@@ -7,9 +7,10 @@
 // the fork's history, so nothing upstream wrote (issue links in commit bodies)
 // is pushed to GitHub.
 //
-// A batch stops at the first upstream release commit (one that changes the
-// package.json version), so each upstream release maps to exactly one sync
-// commit that the release workflow can publish.
+// Every upstream commit gets its own sync commit and its own agent review, which
+// decides whether the fork's patches need a semantic merge with it. An upstream
+// release commit (one that changes the package.json version) maps to exactly
+// one sync commit, which the release workflow publishes.
 //
 // Env: UPSTREAM_REF, SYNC_SKIP_AGENT=1, SYNC_SKIP_CHECKS=1, SYNC_REPORT (path
 // for a markdown report), GITHUB_OUTPUT.
@@ -37,23 +38,12 @@ const CHECKS = [
   ["npm", "run", "build"],
   ["npm", "run", "test:run"],
 ];
-// Upstream files a release-please release commit touches. A batch that changes
-// only these needs no agent review.
-const RELEASE_ONLY_FILES = new Set([
-  "CHANGELOG.md",
-  ".release-please-manifest.json",
-  "package.json",
-  "package-lock.json",
-]);
-
+// The next upstream commit after BASE on the first-parent chain.
 function pickTarget(base, head) {
-  let previous = versionAt(base);
-  for (const sha of lines(git("rev-list", "--first-parent", "--reverse", `${base}..${head}`))) {
-    const version = versionAt(sha);
-    if (version !== previous && !parseVersion(version).pre) return { sha, version, release: true };
-    previous = version;
-  }
-  return { sha: head, version: versionAt(head), release: false };
+  const [sha] = lines(git("rev-list", "--first-parent", "--reverse", `${base}..${head}`));
+  const version = versionAt(sha);
+  const release = version !== versionAt(base) && !parseVersion(version).pre;
+  return { sha, version, release };
 }
 
 function runChecks() {
@@ -110,9 +100,6 @@ async function main() {
   }
 
   const target = pickTarget(base, head);
-  const upstreamFiles = lines(git("diff", "--name-only", base, target.sha)).filter(
-    (f) => !isForkOwned(f),
-  );
   const forkPatchFiles = lines(git("diff", "--name-only", base, ourHead)).filter(
     (f) => !isForkOwned(f),
   );
@@ -137,12 +124,10 @@ async function main() {
   writeState({ ...state, commit: target.sha, version: target.version });
 
   const conflicts = conflictedFiles();
-  const touchesCode = upstreamFiles.some((f) => !RELEASE_ONLY_FILES.has(f));
-  const needsReview = conflicts.length > 0 || (forkPatchFiles.length > 0 && touchesCode);
-
   let agentSummary = "";
   let blocked = null;
   let agentRuns = 0;
+  let semanticMerge = false;
   const skipAgent = process.env.SYNC_SKIP_AGENT === "1";
 
   async function agent(checkFailure) {
@@ -156,6 +141,7 @@ async function main() {
       forkPatchFiles,
       checkFailure,
     });
+    semanticMerge ||= r.semanticMerge === true;
     agentSummary = [agentSummary, r.summary].filter(Boolean).join("\n\n");
     if (r.status !== "resolved") blocked = r.summary;
     // The agent may not change what the fork tooling owns.
@@ -163,13 +149,11 @@ async function main() {
     writeState({ ...state, commit: target.sha, version: target.version });
   }
 
-  if (needsReview) {
-    if (skipAgent) {
-      // fixme: placeholder copy
-      blocked = `Needs review (conflicts: ${conflicts.length}, fork patches: ${forkPatchFiles.length}) but SYNC_SKIP_AGENT is set.`;
-    } else {
-      await agent(null);
-    }
+  if (!skipAgent) {
+    await agent(null);
+  } else if (conflicts.length) {
+    // fixme: placeholder copy
+    blocked = `${conflicts.length} conflicted files and SYNC_SKIP_AGENT is set.`;
   }
 
   if (!blocked) {
@@ -201,6 +185,7 @@ async function main() {
     "",
     `Upstream-Commit: ${target.sha}`,
     `Upstream-Version: ${target.version}`,
+    `Semantic-Merge: ${semanticMerge ? "yes" : "no"}`,
   ].join("\n");
 
   git("add", "-A");

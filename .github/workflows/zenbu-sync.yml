@@ -1,5 +1,6 @@
-# Applies new upstream commits to main, one batch per run (fork/sync.mjs).
-# A batch stops at an upstream release, and pushing it dispatches the matching
+# Applies upstream commits to main one at a time (fork/sync.mjs). The sync agent
+# reviews every commit and decides whether the fork's patches need a semantic
+# merge with it. Pushing an upstream release commit dispatches the matching
 # release (zenbu-release.yml). When upstream has more commits, the run
 # dispatches itself again.
 #

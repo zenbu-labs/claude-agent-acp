@@ -13,12 +13,11 @@ Everything else is upstream's code, plus whatever our merged PRs change.
 
 ## Sync (`.github/workflows/zenbu-sync.yml`)
 
-Every 15 minutes the sync workflow fetches upstream `main`. If upstream has moved, it applies `last synced..new upstream` to our main as a single commit, using a real 3-way merge (`fork/sync.mjs`):
+Every 15 minutes the sync workflow fetches upstream `main`. It takes the next upstream commit and applies it to our main as one commit, using a real 3-way merge (`fork/sync.mjs`):
 
-1. A batch stops at the first upstream release commit (the one that changes the `package.json` version), so each upstream release gets its own sync commit.
-2. If the merge conflicts, or our patches exist and upstream changed code, the Claude Agent SDK (`fork/agent.mjs`) resolves the conflicts and checks for semantic conflicts. The goal is a tree identical to our patches rebased onto the new upstream.
-3. `format:check`, `lint`, `build` and `test:run` must pass. If they fail, the agent gets one more try with the failure output.
-4. The push job checks that the commit doesn't touch `.github/` or `fork/`, then pushes it to main.
+1. The Claude Agent SDK (`fork/agent.mjs`) reviews every upstream commit against our patches. It decides whether a semantic merge is needed and does it, so the tree ends up identical to our patches rebased onto that upstream commit. Each sync commit records the decision in a `Semantic-Merge: yes|no` trailer.
+2. `format:check`, `lint`, `build` and `test:run` must pass. If they fail, the agent gets one more try with the failure output.
+3. The push job checks that the commit doesn't touch `.github/` or `fork/`, then pushes it to main and dispatches the next commit's sync. An upstream release commit gets its own sync commit, which the release workflow publishes.
 
 Upstream commits never enter our history. Each sync commit is our own, with upstream's subjects in the body and their `#123` references rewritten. Pushing upstream's commits would have added "referenced this" entries to every issue and PR their commit messages link to.
 
