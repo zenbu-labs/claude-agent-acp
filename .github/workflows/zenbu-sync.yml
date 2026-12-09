@@ -69,8 +69,8 @@ jobs:
       - name: Fetch upstream
         if: steps.gate.outputs.skip != 'true'
         run: |
-          repo="$(jq -r .repo fork/upstream.json)"
-          branch="$(jq -r .branch fork/upstream.json)"
+          repo="$(jq -r .upstream.repo fork/config.json)"
+          branch="$(jq -r .upstream.branch fork/config.json)"
           git remote add upstream "https://github.com/$repo.git"
           git fetch --no-tags upstream "$branch"
           echo "UPSTREAM_REF=upstream/$branch" >> "$GITHUB_ENV"

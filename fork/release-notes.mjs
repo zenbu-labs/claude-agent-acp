@@ -1,6 +1,6 @@
 // Writes the GitHub release notes for a stable fork release to stdout.
 // Usage: node fork/release-notes.mjs <commit>
-import { git, lines, readState } from "./lib.mjs";
+import { CONFIG, git, lines, readState } from "./lib.mjs";
 
 const [sha] = process.argv.slice(2);
 const state = readState();
@@ -20,7 +20,7 @@ const previousUpstream = previousTag
 const notes = [
   previousUpstream === state.version
     ? `Based on upstream v${state.version} (unchanged since ${previousTag}).`
-    : `Based on upstream [v${state.version}](https://github.com/${state.repo}/releases/tag/v${state.version}).`,
+    : `Based on upstream [v${state.version}](https://github.com/${CONFIG.upstream.repo}/releases/tag/v${state.version}).`,
   "",
   forkCommits.length
     ? "Fork changes since the last release:"

@@ -8,6 +8,9 @@ export const FORK_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.dirname(FORK_DIR);
 export const STATE_PATH = path.join(FORK_DIR, "upstream.json");
 
+// Per-repository settings: upstream repo and branch, npm package, check commands.
+export const CONFIG = JSON.parse(fs.readFileSync(path.join(FORK_DIR, "config.json"), "utf8"));
+
 // Paths the fork owns outright. Upstream changes to them are never synced, and
 // the sync commit may not change them (except the state file).
 export function isForkOwned(file) {

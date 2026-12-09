@@ -17,6 +17,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import {
+  CONFIG,
   REPO_ROOT,
   defang,
   git,
@@ -31,13 +32,7 @@ import {
 } from "./lib.mjs";
 
 const UPSTREAM_REF = process.env.UPSTREAM_REF || "upstream/main";
-const CHECKS = [
-  ["npm", "ci"],
-  ["npm", "run", "format:check"],
-  ["npm", "run", "lint"],
-  ["npm", "run", "build"],
-  ["npm", "run", "test:run"],
-];
+const CHECKS = CONFIG.checks;
 // The next upstream commit after BASE on the first-parent chain.
 function pickTarget(base, head) {
   const [sha] = lines(git("rev-list", "--first-parent", "--reverse", `${base}..${head}`));
@@ -49,8 +44,9 @@ function pickTarget(base, head) {
 function runChecks() {
   if (process.env.SYNC_SKIP_CHECKS === "1") return null;
   for (const cmd of CHECKS) {
-    console.log(`$ ${cmd.join(" ")}`);
-    const r = spawnSync(cmd[0], cmd.slice(1), {
+    console.log(`$ ${cmd}`);
+    const r = spawnSync(cmd, {
+      shell: true,
       cwd: REPO_ROOT,
       encoding: "utf8",
       maxBuffer: 1 << 28,
@@ -59,7 +55,7 @@ function runChecks() {
     process.stderr.write(r.stderr ?? "");
     if (r.status !== 0) {
       const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
-      return `$ ${cmd.join(" ")} (exit ${r.status})\n${out.slice(-12000)}`;
+      return `$ ${cmd} (exit ${r.status})\n${out.slice(-12000)}`;
     }
   }
   return null;

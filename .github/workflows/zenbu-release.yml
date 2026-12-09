@@ -34,9 +34,6 @@ concurrency:
 
 permissions: {}
 
-env:
-  PACKAGE: ${{ vars.NPM_PACKAGE || '@zenbu-labs/claude-agent-acp' }}
-
 jobs:
   publish:
     name: Publish to npm
@@ -63,6 +60,9 @@ jobs:
           registry-url: "https://registry.npmjs.org"
 
       - run: npm ci
+
+      - name: Read the package name
+        run: echo "PACKAGE=$(jq -r .package fork/config.json)" >> "$GITHUB_ENV"
 
       - name: Pick the version
         id: version
