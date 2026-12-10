@@ -30,7 +30,7 @@ import { toolUpdateFromDiffToolResponse } from "../../diff.js";
 import { ToolCallFieldTracker } from "../../tool-calls/field-tracker.js";
 import { ClaudeAcpAgent, runPromptWithCancellation } from "../../v1/acp-agent.js";
 import { computeSessionFingerprint } from "../../v1/session-fingerprint.js";
-import type { SteerRequest } from "../../v1/steering.js";
+import { parseSteerRequest, type SteerRequest } from "../../v1/steering.js";
 import { buildConfigOptions, discoverCustomAgents } from "../../session-config-options.js";
 import { createFastModeConfigOption } from "../../session-fast-mode.js";
 import {
@@ -28487,10 +28487,12 @@ describe("turn steering (_session/steering)", () => {
         sessionId: requestSessionId,
       });
 
+      // A requested priority does not override the open request.
       await expect(
         agent.steer({
           sessionId: "test-session",
           prompt: [{ type: "text", text: "also handle this" }],
+          _meta: { steering: { priority: "next" } },
         }),
       ).resolves.toEqual({ outcome: "injected" });
       expect(inputPush).toHaveBeenCalledTimes(1);
@@ -29727,7 +29729,25 @@ describe("turn steering (_session/steering)", () => {
     },
   );
 
-  it("always injects at 'now' priority, ignoring any client-supplied priority", async () => {
+  it.each([
+    { name: "no priority", extra: {}, expected: "now" },
+    { name: "a top-level priority", extra: { priority: "next" }, expected: "now" },
+    {
+      name: "_meta.steering.priority 'now'",
+      extra: { _meta: { steering: { priority: "now" } } },
+      expected: "now",
+    },
+    {
+      name: "_meta.steering.priority 'next'",
+      extra: { _meta: { steering: { priority: "next" } } },
+      expected: "next",
+    },
+    {
+      name: "an unknown _meta.steering.priority",
+      extra: { _meta: { steering: { priority: "later" } } },
+      expected: "now",
+    },
+  ])("injects with $name at priority '$expected'", async ({ extra, expected }) => {
     const agent = createMockAgent();
     const captured: any[] = [];
     injectGeneratorSession(agent, (input) => {
@@ -29749,18 +29769,24 @@ describe("turn steering (_session/steering)", () => {
     });
     await waitFor(() => !!agent.sessions["test-session"]?.activeTurn);
 
-    // Delivery priority is an internal detail, not part of the wire contract.
-    // Even if a client sneaks a `priority` field into the params, it's ignored
-    // and the message is always delivered at 'now'.
     const res = await agent.steer({
       sessionId: "test-session",
       prompt: [{ type: "text", text: "queue this after" }],
-      priority: "next",
-    } as any);
+      ...extra,
+    } as SteerRequest);
     await turn;
 
     expect(res.outcome).toBe("injected");
-    expect(captured[0]?.priority).toBe("now");
+    expect(captured[0]?.priority).toBe(expected);
+  });
+
+  it("accepts a steer whose _meta.steering.priority it does not know", () => {
+    const params = {
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "hi" }],
+      _meta: { steering: { priority: "later" } },
+    };
+    expect(parseSteerRequest(params)).toEqual(params);
   });
 });
 

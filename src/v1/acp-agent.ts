@@ -208,7 +208,7 @@ import {
 import { claudeCliPath, cliDelivery } from "../claude-cli.js";
 import { ContentBlockParam } from "@anthropic-ai/sdk/resources";
 import { randomUUID } from "node:crypto";
-import { steeringPriority } from "../steering-priority.js";
+import { requestedSteeringPriority, steeringPriority } from "../steering-priority.js";
 import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -3511,6 +3511,7 @@ export class ClaudeAcpAgent {
     await this.publishGoal(sessionId, goal);
   }
 
+  // fixme: placeholder copy
   /** Steer the session per the ACP steering wire protocol: inject a follow-up
    *  message into the turn that is currently running. If that turn already
    *  settled, the established default starts a new detached turn; Hosts may opt
@@ -3526,8 +3527,11 @@ export class ClaudeAcpAgent {
    *  response, or slotting in between a multi-step turn's tool calls). While a
    *  permission or elicitation is awaiting user input it uses `later`, because
    *  interrupting that SDK callback cancels the ACP request and can strand the
-   *  prompt (IJAI-1191). The steered message's own output streams via
-   *  `session/update`, not this response.
+   *  prompt (IJAI-1191). A client that sends `_meta.steering.priority: "next"`
+   *  gets `next` instead of `now`: Claude Code takes the message in at the
+   *  running cycle's next tool boundary rather than aborting the generation.
+   *  The steered message's own output streams via `session/update`, not this
+   *  response.
    *
    *  Pre-empting generation means ABORTING: the interrupted cycle emits a
    *  `result` of its own and the steered message runs as a second one. A steer
@@ -3639,7 +3643,10 @@ export class ClaudeAcpAgent {
     userMessage.uuid = steeredUuid;
     // Deliver into the running turn rather than queuing behind it as a fresh
     // prompt would.
-    userMessage.priority = steeringPriority((session.openUserInputs?.size ?? 0) > 0);
+    userMessage.priority = steeringPriority(
+      (session.openUserInputs?.size ?? 0) > 0,
+      requestedSteeringPriority(params._meta),
+    );
     // Mark before the push and in the same synchronous section as the in-flight
     // check: the interrupt can have the CLI finalizing the aborted cycle by the
     // time the consumer next runs, and an unmarked result would settle the turn

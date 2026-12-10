@@ -7311,6 +7311,59 @@ describe("ACP v2 model cycles that Claude Code starts on its own", () => {
     },
   );
 
+  it.each([
+    { requested: "next", pushed: "next" },
+    { requested: "later", pushed: "now" },
+  ])(
+    "steers a busy prompt asking for $requested at $pushed into the open turn, past the running cycle's result",
+    async ({ requested, pushed }) => {
+      const priorities: unknown[] = [];
+      sdk.run = async function* (prompts, options) {
+        const input = prompts[Symbol.asyncIterator]();
+        const first = (await input.next()).value;
+        const echo = (value: SDKUserMessage) => ({
+          type: "user",
+          message: value.message,
+          uuid: value.uuid,
+          parent_tool_use_id: null,
+          session_id: options.sessionId,
+          isReplay: true,
+        });
+        yield markersInit(options);
+        yield echo(first);
+        yield assistantText(options, "First reply", "msg_first");
+        const second = (await input.next()).value;
+        priorities.push(second.priority);
+        // A `next` message aborts nothing: the running cycle ends with its own result.
+        yield result(options, { user_message_uuids: [first.uuid] });
+        yield echo(second);
+        yield assistantText(options, "Second reply", "msg_second");
+        yield result(options, { uuid: "msg_second", user_message_uuids: [second.uuid] });
+        yield idleState(options);
+        while (!(await input.next()).done);
+      };
+      const client = await promptAndWait(1, async (agent, sessionId, client) => {
+        await vi.waitFor(() =>
+          expect(turnTrace(client.sessionUpdates)).toContain("agent_message_chunk"),
+        );
+        await agent.request(v2.methods.agent.session.prompt, {
+          sessionId,
+          prompt: text("also this"),
+          _meta: { steering: { priority: requested } },
+        });
+      });
+      expect(priorities).toEqual([pushed]);
+      expect(turnTrace(client.sessionUpdates)).toEqual([
+        "user_message",
+        "running",
+        "agent_message_chunk",
+        "user_message",
+        "agent_message_chunk",
+        "idle end_turn",
+      ]);
+    },
+  );
+
   it.each(["refused", "cancelled"])(
     "ends the foreground work when a waiting priority prompt is %s",
     async (state) => {
