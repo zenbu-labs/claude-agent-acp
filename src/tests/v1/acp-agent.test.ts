@@ -29742,6 +29742,11 @@ describe("turn steering (_session/steering)", () => {
       extra: { _meta: { steering: { priority: "next" } } },
       expected: "next",
     },
+    {
+      name: "an unknown _meta.steering.priority",
+      extra: { _meta: { steering: { priority: "later" } } },
+      expected: "now",
+    },
   ])("injects with $name at priority '$expected'", async ({ extra, expected }) => {
     const agent = createMockAgent();
     const captured: any[] = [];
@@ -29775,14 +29780,13 @@ describe("turn steering (_session/steering)", () => {
     expect(captured[0]?.priority).toBe(expected);
   });
 
-  it.each(["later", "soon", 1])("rejects _meta.steering.priority %j", (priority) => {
-    expect(() =>
-      parseSteerRequest({
-        sessionId: "test-session",
-        prompt: [{ type: "text", text: "hi" }],
-        _meta: { steering: { priority } },
-      }),
-    ).toThrow("unsupported steering priority");
+  it("accepts a steer whose _meta.steering.priority it does not know", () => {
+    const params = {
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "hi" }],
+      _meta: { steering: { priority: "later" } },
+    };
+    expect(parseSteerRequest(params)).toEqual(params);
   });
 });
 

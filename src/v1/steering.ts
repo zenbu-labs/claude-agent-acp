@@ -1,5 +1,5 @@
 import { PromptRequest, RequestError } from "@agentclientprotocol/sdk/unstable";
-import { requestedSteeringPriority, type RequestedSteeringPriority } from "../steering-priority.js";
+import type { RequestedSteeringPriority } from "../steering-priority.js";
 
 /** Custom (extension) request method a client uses to steer the turn that is
  *  currently running: the message is injected into the in-flight turn rather
@@ -16,7 +16,8 @@ type SteerMeta = {
   [key: string]: unknown;
   steering?: {
     idleBehavior?: "promptRequired";
-    priority?: RequestedSteeringPriority;
+    /** Read through `requestedSteeringPriority`, which ignores other values. */
+    priority?: RequestedSteeringPriority | (string & {});
   };
 };
 
@@ -60,7 +61,6 @@ export function parseSteerRequest(params: unknown): SteerRequest {
   if (idleBehavior !== undefined && idleBehavior !== "promptRequired") {
     throw RequestError.invalidParams(undefined, "unsupported steering idleBehavior");
   }
-  requestedSteeringPriority(_meta);
   return {
     sessionId,
     prompt: prompt as PromptRequest["prompt"],

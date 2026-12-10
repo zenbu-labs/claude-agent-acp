@@ -208,7 +208,7 @@ import {
 import { claudeCliPath, cliDelivery } from "../claude-cli.js";
 import { ContentBlockParam } from "@anthropic-ai/sdk/resources";
 import { randomUUID } from "node:crypto";
-import { steeringPriority } from "../steering-priority.js";
+import { requestedSteeringPriority, steeringPriority } from "../steering-priority.js";
 import type { Stats } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -3645,7 +3645,7 @@ export class ClaudeAcpAgent {
     // prompt would.
     userMessage.priority = steeringPriority(
       (session.openUserInputs?.size ?? 0) > 0,
-      params._meta?.steering?.priority,
+      requestedSteeringPriority(params._meta),
     );
     // Mark before the push and in the same synchronous section as the in-flight
     // check: the interrupt can have the CLI finalizing the aborted cycle by the

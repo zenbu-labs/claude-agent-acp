@@ -1,5 +1,3 @@
-import { RequestError } from "@agentclientprotocol/sdk/unstable";
-
 // fixme: placeholder copy
 /** The priority a client may ask a steer to be delivered at, in
  *  `_meta.steering.priority`. `now` aborts the running generation, as a steer
@@ -8,8 +6,9 @@ import { RequestError } from "@agentclientprotocol/sdk/unstable";
 export type RequestedSteeringPriority = "now" | "next";
 
 // fixme: placeholder copy
-/** Reads `_meta.steering.priority`: `undefined` when absent, and rejects any
- *  value other than `"now"` or `"next"`. */
+/** Reads `_meta.steering.priority`. Any value other than `"now"` or `"next"`
+ *  counts as absent, so a request that sent one before this key existed keeps
+ *  its old behavior. */
 export function requestedSteeringPriority(meta: unknown): RequestedSteeringPriority | undefined {
   const steering =
     meta && typeof meta === "object" ? (meta as Record<string, unknown>).steering : undefined;
@@ -17,9 +16,7 @@ export function requestedSteeringPriority(meta: unknown): RequestedSteeringPrior
     steering && typeof steering === "object"
       ? (steering as Record<string, unknown>).priority
       : undefined;
-  if (priority === undefined || priority === "now" || priority === "next") return priority;
-  // fixme: placeholder copy
-  throw RequestError.invalidParams(undefined, 'unsupported steering priority: use "now" or "next"');
+  return priority === "now" || priority === "next" ? priority : undefined;
 }
 
 // fixme: placeholder copy
