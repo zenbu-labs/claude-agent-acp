@@ -2,6 +2,7 @@
 // applied to the working tree (with any conflict markers), so that the fork's
 // patches end up as if they had been rebased onto the new upstream commit.
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { agentAuthEnv } from "./identity.mjs";
 import { CONFIG, REPO_ROOT } from "./lib.mjs";
 
 const SYSTEM = `You are the upstream-sync agent of a maintained fork of an open source project.
@@ -75,30 +76,37 @@ export async function runSyncAgent({
   ].join("\n");
 
   let result;
-  for await (const message of query({
-    prompt,
-    options: {
-      cwd: REPO_ROOT,
-      model: process.env.SYNC_MODEL || "claude-opus-5-5",
-      effort: process.env.SYNC_EFFORT || "high",
-      permissionMode: "bypassPermissions",
-      allowDangerouslySkipPermissions: true,
-      systemPrompt: { type: "preset", preset: "claude_code", append: SYSTEM },
-      settingSources: ["project"],
-      disallowedTools: ["WebFetch", "WebSearch"],
-      maxBudgetUsd: Number(process.env.SYNC_MAX_BUDGET_USD || 20),
-      outputFormat: { type: "json_schema", schema: OUTPUT_SCHEMA },
-    },
-  })) {
-    if (message.type === "assistant") {
-      for (const block of message.message.content) {
-        if (block.type === "text" && block.text.trim()) console.log(`[agent] ${block.text.trim()}`);
-        if (block.type === "tool_use")
-          console.log(`[agent:${block.name}] ${JSON.stringify(block.input).slice(0, 300)}`);
+  const auth = await agentAuthEnv();
+  try {
+    for await (const message of query({
+      prompt,
+      options: {
+        cwd: REPO_ROOT,
+        env: auth.env,
+        model: process.env.SYNC_MODEL || "claude-opus-5-5",
+        effort: process.env.SYNC_EFFORT || "high",
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        systemPrompt: { type: "preset", preset: "claude_code", append: SYSTEM },
+        settingSources: ["project"],
+        disallowedTools: ["WebFetch", "WebSearch"],
+        maxBudgetUsd: Number(process.env.SYNC_MAX_BUDGET_USD || 20),
+        outputFormat: { type: "json_schema", schema: OUTPUT_SCHEMA },
+      },
+    })) {
+      if (message.type === "assistant") {
+        for (const block of message.message.content) {
+          if (block.type === "text" && block.text.trim())
+            console.log(`[agent] ${block.text.trim()}`);
+          if (block.type === "tool_use")
+            console.log(`[agent:${block.name}] ${JSON.stringify(block.input).slice(0, 300)}`);
+        }
+      } else if (message.type === "result") {
+        result = message;
       }
-    } else if (message.type === "result") {
-      result = message;
     }
+  } finally {
+    auth.stop();
   }
 
   console.log(`[agent] finished: ${result?.subtype}, cost $${result?.total_cost_usd?.toFixed(2)}`);

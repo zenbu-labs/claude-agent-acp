@@ -41,5 +41,5 @@ Publishing uses npm trusted publishing (OIDC). No npm token is stored.
 
 ## Settings
 
-- Secret `ANTHROPIC_API_KEY`: used only by the sync agent.
+- Sync agent credentials, preferably through workload identity federation (no stored key). Set repository variables `ANTHROPIC_FEDERATION_RULE_ID` (`fdrl_...`) and `ANTHROPIC_ORGANIZATION_ID`, plus `ANTHROPIC_WORKSPACE_ID` if the rule covers more than one workspace. The sync job requests a GitHub OIDC token for audience `https://api.anthropic.com` and refreshes it every 30 seconds (`identity.mjs`). Match the rule on subject `repo:zenbu-labs/<repo>:ref:refs/heads/main` and claim `workflow: Upstream sync`. Without a rule, the job falls back to the `ANTHROPIC_API_KEY` secret.
 - Variables (optional): `SYNC_MODEL` (default `claude-opus-5-5`), `SYNC_MAX_BUDGET_USD` per agent run (default 20).

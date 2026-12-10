@@ -32,6 +32,8 @@ jobs:
     permissions:
       contents: read
       issues: read
+      # Workload identity federation for the sync agent (fork/identity.mjs).
+      id-token: write
     outputs:
       changed: ${{ steps.sync.outputs.changed }}
       status: ${{ steps.sync.outputs.status }}
@@ -83,6 +85,10 @@ jobs:
         id: sync
         if: steps.gate.outputs.skip != 'true'
         env:
+          # Federation when ANTHROPIC_FEDERATION_RULE_ID is set, else the API key.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           SYNC_MODEL: ${{ vars.SYNC_MODEL }}
           SYNC_MAX_BUDGET_USD: ${{ vars.SYNC_MAX_BUDGET_USD }}

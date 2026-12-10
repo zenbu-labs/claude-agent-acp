@@ -14,6 +14,8 @@
 //
 // Env: UPSTREAM_REF, SYNC_SKIP_AGENT=1, SYNC_SKIP_CHECKS=1, SYNC_REPORT (path
 // for a markdown report), GITHUB_OUTPUT.
+// Must load first: it takes GitHub's OIDC request credentials out of process.env.
+import "./identity.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import {
