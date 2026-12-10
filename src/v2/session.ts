@@ -1,9 +1,11 @@
+// fixme: placeholder copy
 /**
  * One ACP v2 session, served straight from its Claude Code query.
  *
  * Prompts go to Claude Code, and its updates report the session's work.
- * A busy prompt steers with priority `now`, unless a root or child input
- * request is open.
+ * A busy prompt steers with priority `now`, or `next` when its
+ * `_meta.steering.priority` asks for it, unless a root or child input request
+ * is open.
  * The session keeps the foreground work open while Claude Code answers it.
  *
  * - A prompt is pushed to Claude Code at once, with a uuid. Its response is
@@ -33,7 +35,11 @@
  * {@link SessionOutput}).
  */
 import { randomUUID } from "node:crypto";
-import { steeringPriority } from "../steering-priority.js";
+import {
+  requestedSteeringPriority,
+  steeringPriority,
+  type RequestedSteeringPriority,
+} from "../steering-priority.js";
 import {
   RequestError,
   type CompleteElicitationNotification,
@@ -545,9 +551,14 @@ export class V2Session implements RequestTarget {
     if (signal.aborted) return Promise.reject(RequestError.requestCancelled());
     // Throws invalid params for content that Claude cannot take.
     const request: PromptRequest = v1PromptRequest(params);
+    const priority = requestedSteeringPriority(params._meta);
     const key = params.idempotencyKey;
-    if (key == null) return this.submit(params, request, guard, { uuid: randomUUID() }, signal);
-    return this.keys.once(key, (attempt) => this.submit(params, request, guard, attempt, signal));
+    if (key == null) {
+      return this.submit(params, request, priority, guard, { uuid: randomUUID() }, signal);
+    }
+    return this.keys.once(key, (attempt) =>
+      this.submit(params, request, priority, guard, attempt, signal),
+    );
   }
 
   /**
@@ -565,6 +576,7 @@ export class V2Session implements RequestTarget {
   private submit(
     params: v2.PromptRequest,
     request: PromptRequest,
+    priority: RequestedSteeringPriority | undefined,
     guard: ((query: Query) => Promise<void> | undefined) | undefined,
     { uuid, stored }: KeyedAttempt,
     signal: AbortSignal,
@@ -673,8 +685,10 @@ export class V2Session implements RequestTarget {
             // Interrupting an open input callback would withdraw the client's request.
             message.priority = steeringPriority(
               this.requests.size > 0 || this.tasks.hasOpenRequests(),
+              priority,
             );
-            if (message.priority === "now") this.steeredPrompts.add(uuid);
+            // A `later` prompt runs as a turn of its own; `now` and `next` join the open one.
+            if (message.priority !== "later") this.steeredPrompts.add(uuid);
           }
           pending.pushed = true;
           this.adapterCommands.pushed(uuid);

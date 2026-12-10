@@ -7311,6 +7311,69 @@ describe("ACP v2 model cycles that Claude Code starts on its own", () => {
     },
   );
 
+  it("steers a busy prompt at priority 'next' into the open turn, past the running cycle's result", async () => {
+    const priorities: unknown[] = [];
+    sdk.run = async function* (prompts, options) {
+      const input = prompts[Symbol.asyncIterator]();
+      const first = (await input.next()).value;
+      const echo = (value: SDKUserMessage) => ({
+        type: "user",
+        message: value.message,
+        uuid: value.uuid,
+        parent_tool_use_id: null,
+        session_id: options.sessionId,
+        isReplay: true,
+      });
+      yield markersInit(options);
+      yield echo(first);
+      yield assistantText(options, "First reply", "msg_first");
+      const second = (await input.next()).value;
+      priorities.push(second.priority);
+      // A `next` message aborts nothing: the running cycle ends with its own result.
+      yield result(options, { user_message_uuids: [first.uuid] });
+      yield echo(second);
+      yield assistantText(options, "Second reply", "msg_second");
+      yield result(options, { uuid: "msg_second", user_message_uuids: [second.uuid] });
+      yield idleState(options);
+      while (!(await input.next()).done);
+    };
+    const client = await promptAndWait(1, async (agent, sessionId, client) => {
+      await vi.waitFor(() =>
+        expect(turnTrace(client.sessionUpdates)).toContain("agent_message_chunk"),
+      );
+      await agent.request(v2.methods.agent.session.prompt, {
+        sessionId,
+        prompt: text("also this"),
+        _meta: { steering: { priority: "next" } },
+      });
+    });
+    expect(priorities).toEqual(["next"]);
+    expect(turnTrace(client.sessionUpdates)).toEqual([
+      "user_message",
+      "running",
+      "agent_message_chunk",
+      "user_message",
+      "agent_message_chunk",
+      "idle end_turn",
+    ]);
+  });
+
+  it("rejects a prompt whose _meta.steering.priority is not 'now' or 'next'", async () => {
+    const { app, authUpdate } = v2Client();
+    await app.connectWith(connectRouter(), async (agent) => {
+      await initializeV2(agent);
+      const { sessionId } = await agent.request(v2.methods.agent.session.new, { cwd });
+      await expect(
+        agent.request(v2.methods.agent.session.prompt, {
+          sessionId,
+          prompt: text("also this"),
+          _meta: { steering: { priority: "later" } },
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
+      await authUpdate(1);
+    });
+  });
+
   it.each(["refused", "cancelled"])(
     "ends the foreground work when a waiting priority prompt is %s",
     async (state) => {

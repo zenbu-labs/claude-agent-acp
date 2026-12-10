@@ -1,4 +1,5 @@
 import { PromptRequest, RequestError } from "@agentclientprotocol/sdk/unstable";
+import { requestedSteeringPriority, type RequestedSteeringPriority } from "../steering-priority.js";
 
 /** Custom (extension) request method a client uses to steer the turn that is
  *  currently running: the message is injected into the in-flight turn rather
@@ -7,19 +8,21 @@ import { PromptRequest, RequestError } from "@agentclientprotocol/sdk/unstable";
  *  `InitializeResponse._meta.steering.supported`. */
 export const STEER_METHOD = "_session/steering";
 
+// fixme: placeholder copy
 /** Request-level steering options. `promptRequired` is opt-in so existing Hosts
- *  keep the established idle fallback behavior. */
+ *  keep the established idle fallback behavior. `priority` picks how the steer
+ *  reaches a running turn (see {@link RequestedSteeringPriority}). */
 type SteerMeta = {
   [key: string]: unknown;
   steering?: {
     idleBehavior?: "promptRequired";
+    priority?: RequestedSteeringPriority;
   };
 };
 
+// fixme: placeholder copy
 /** Params of a {@link STEER_METHOD} request. Shaped like the relevant subset of
- *  a `PromptRequest` so the same `promptToClaude` conversion applies. Delivery
- *  priority is deliberately NOT exposed here — it's an internal detail the agent
- *  chooses. */
+ *  a `PromptRequest` so the same `promptToClaude` conversion applies. */
 export type SteerRequest = {
   sessionId: string;
   prompt: PromptRequest["prompt"];
@@ -57,6 +60,7 @@ export function parseSteerRequest(params: unknown): SteerRequest {
   if (idleBehavior !== undefined && idleBehavior !== "promptRequired") {
     throw RequestError.invalidParams(undefined, "unsupported steering idleBehavior");
   }
+  requestedSteeringPriority(_meta);
   return {
     sessionId,
     prompt: prompt as PromptRequest["prompt"],
