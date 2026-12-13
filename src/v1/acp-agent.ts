@@ -180,6 +180,7 @@ import {
   waitingPrompts,
 } from "./async-task-stop.js";
 import {
+  CycleSteers,
   STEER_METHOD,
   parseSteerRequest,
   type SteerRequest,
@@ -1040,6 +1041,8 @@ export type Session = {
    *  as a message typed in another client, so the uuid is what tells the two
    *  apart. */
   sentUserUuids?: Set<string>;
+  /** The steers that joined a cycle that Claude Code started on its own. */
+  cycleSteers?: CycleSteers;
   /** The adapter commands and their slot, created by `adapterCommandsOf`. */
   adapterCommands?: AdapterCommands;
   /** Remote Control at the start of this query, which Claude Code can ask for
@@ -3664,6 +3667,8 @@ export class ClaudeAcpAgent {
     if (turnInFlight) {
       (turnInFlight.steeredEchoes ??= new Set()).add(steeredUuid);
       (turnInFlight.steeredUuids ??= new Set()).add(steeredUuid);
+    } else {
+      (session.cycleSteers ??= new CycleSteers()).sent(steeredUuid);
     }
     // A turn already held for background subagents has a recorded outcome the
     // steer supersedes: move it into the steer lane so one lane owns settlement.
@@ -7323,6 +7328,7 @@ export class ClaudeAcpAgent {
                 ) {
                   session.activeTurn.steeredAwaitingResult = true;
                 }
+                session.cycleSteers?.echoed(message.uuid);
                 // A message typed in another client of the session (Remote
                 // Control from claude.ai or the mobile app). The prompts and
                 // steers of this adapter's client are stamped human too, so
@@ -8091,6 +8097,10 @@ export class ClaudeAcpAgent {
       session.cancelledPrompts.add(turn.promptUuid);
       for (const uuid of turn.steeredUuids ?? []) session.cancelledPrompts.add(uuid);
     }
+    // The steers of a cycle that Claude Code started on its own belong to no
+    // turn. The cancel stops their work too.
+    const cycleSteers = session.cycleSteers?.cancelled();
+    for (const uuid of cycleSteers?.all ?? []) session.cancelledPrompts.add(uuid);
     for (const turn of session.turnQueue ?? []) turn.localCommandAbort?.abort();
     session.pendingExitPlanModeInterruption = undefined;
     session.pendingExitPlanContextReset = undefined;
@@ -8147,6 +8157,10 @@ export class ClaudeAcpAgent {
         this.trackOrphanCommand(session, uuid, "pending");
         abandoned.push(uuid);
       }
+    }
+    for (const uuid of cycleSteers?.queued ?? []) {
+      this.trackOrphanCommand(session, uuid, "pending");
+      abandoned.push(uuid);
     }
     // Capture the orphan-accounting lane before anything can await: the
     // consumer latches msgLifecycleV1 when it drains the first system/init,
@@ -9583,6 +9597,7 @@ export class ClaudeAcpAgent {
   /** End the session's model cycle that Claude Code started on its own, if one
    *  runs. */
   private endAutonomousCycle(sessionId: string): void {
+    if (this.runsAutonomousCycle(sessionId)) this.sessions[sessionId]?.cycleSteers?.cycleEnded();
     this.endForeground(sessionId, AUTONOMOUS_CYCLE);
   }
 
