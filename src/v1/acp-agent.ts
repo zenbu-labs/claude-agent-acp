@@ -3517,6 +3517,11 @@ export class ClaudeAcpAgent {
    *  settled, the established default starts a new detached turn; Hosts may opt
    *  into the host-owned `promptRequired` fallback through request `_meta`.
    *
+   *  A model cycle that Claude Code started on its own (the follow-up to a
+   *  finished background command or subagent) takes a steer in the same way,
+   *  with the same priority rules. No turn owns that cycle, so the steer marks
+   *  none, and its output streams via `session/update` as the cycle's does.
+   *
    *  When a turn is in flight this injects (returns `injected`): unlike
    *  `prompt()`, it does NOT create a Turn or enqueue on `turnQueue`; it pushes
    *  an `SDKUserMessage` onto the same streaming input, which the SDK routes
@@ -3540,7 +3545,8 @@ export class ClaudeAcpAgent {
    *  way the turn is marked (`Turn.steeredEchoes`) to settle only once a result
    *  answers the steer.
    *
-   *  When the session is idle, the opt-in path returns `promptRequired` WITHOUT
+   *  When the session is idle (no turn and no such cycle), the opt-in path
+   *  returns `promptRequired` WITHOUT
    *  calling `prompt()`, pushing SDK input, or mutating `turnQueue`: the content
    *  stays Host-owned so the Host can submit it through a standard
    *  `session/prompt`. Without the opt-in, the existing detached `prompt()` and
@@ -3595,7 +3601,10 @@ export class ClaudeAcpAgent {
     // and the active-path push below stay in one synchronous section so the
     // turn cannot settle in the gap between deciding to inject and enqueueing.
     const turnInFlight = (session.turnQueue ?? []).find((turn) => !turn.settled);
-    if (!turnInFlight) {
+    // A model cycle that Claude Code started on its own takes a steer in as a
+    // turn does: the message joins the cycle. No turn owns the cycle, so it has
+    // none to mark below.
+    if (!turnInFlight && !this.runsAutonomousCycle(sessionId)) {
       const failed = (error: unknown) =>
         this.logger.error(`Session ${sessionId}: steered new turn failed: ${error}`);
       const promptRequest: PromptRequest = {
@@ -3652,12 +3661,14 @@ export class ClaudeAcpAgent {
     // time the consumer next runs, and an unmarked result would settle the turn
     // (see Turn.steeredEchoes).
     session.idleCompaction?.disarm("steer");
-    (turnInFlight.steeredEchoes ??= new Set()).add(steeredUuid);
-    (turnInFlight.steeredUuids ??= new Set()).add(steeredUuid);
+    if (turnInFlight) {
+      (turnInFlight.steeredEchoes ??= new Set()).add(steeredUuid);
+      (turnInFlight.steeredUuids ??= new Set()).add(steeredUuid);
+    }
     // A turn already held for background subagents has a recorded outcome the
     // steer supersedes: move it into the steer lane so one lane owns settlement.
     // The idle handler re-applies the hold through the subagent gate.
-    if (turnInFlight.deferredSettle !== undefined) {
+    if (turnInFlight?.deferredSettle !== undefined) {
       turnInFlight.steeredSettle = turnInFlight.deferredSettle;
       turnInFlight.deferredSettle = undefined;
       // The held turn's work had ended at its result; the steer resumes it.

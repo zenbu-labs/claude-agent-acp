@@ -26740,6 +26740,73 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
     await agent.sessions["test-session"]?.consumer;
   });
 
+  it("injects a steer into a cycle that Claude Code started on its own", async () => {
+    const { agent, events } = chunkCapturingAgent();
+    let steered: any;
+
+    injectGeneratorSession(agent, (input) => {
+      async function* messageGenerator() {
+        const iter = input[Symbol.asyncIterator]();
+        const u1 = await iter.next();
+        yield userEcho(u1.value);
+        yield running();
+        yield resultMessage();
+        yield idle();
+        // The followup cycle of a finished background command. No turn owns it.
+        yield assistantText("background note");
+        steered = (await iter.next()).value;
+        yield userEcho(steered);
+        yield assistantText("steered answer");
+        yield resultMessage({ origin: { kind: "task-notification" } });
+        yield idle();
+        const u2 = await iter.next();
+        yield userEcho(u2.value);
+        yield running();
+        yield assistantText("second answer");
+        yield resultMessage();
+        yield idle();
+      }
+      return messageGenerator();
+    });
+
+    const first = await agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "one" }],
+    });
+    expect(first.stopReason).toBe("end_turn");
+    await waitFor(() => events.includes("chunk:background note"));
+
+    const response = await agent.steer({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "also check the tests" }],
+      _meta: { steering: { idleBehavior: "promptRequired", priority: "next" } },
+    });
+
+    expect(response).toEqual({ outcome: "injected" });
+    await waitFor(() => events.includes("chunk:steered answer"));
+    expect(steered.priority).toBe("next");
+    expect(steered.message.content).toEqual([{ type: "text", text: "also check the tests" }]);
+    expect(agent.sessions["test-session"]!.turnQueue ?? []).toEqual([]);
+
+    // The cycle ended at its result: the next steer finds nothing running, and
+    // the next prompt runs as a turn of its own.
+    await waitFor(() => !(agent as any).runsAutonomousCycle("test-session"));
+    expect(
+      await agent.steer({
+        sessionId: "test-session",
+        prompt: [{ type: "text", text: "too late" }],
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      }),
+    ).toEqual({ outcome: "promptRequired", reason: "noRunningTurn" });
+    const second = await agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "two" }],
+    });
+    expect(second.stopReason).toBe("end_turn");
+    expect(events).toContain("chunk:second answer");
+    await agent.sessions["test-session"]?.consumer;
+  });
+
   it("preserves a queued turn's streamed answer across an interleaved autonomous result", async () => {
     // Mid-message echo lag: a queued turn's deltas can stream before its echo
     // activates it (activeTurn still null). An autonomous result landing in
