@@ -67,3 +67,48 @@ export function parseSteerRequest(params: unknown): SteerRequest {
     _meta: _meta as SteerMeta | null | undefined,
   };
 }
+
+// fixme: placeholder copy
+/** The steers that joined a model cycle that Claude Code started on its own.
+ *  No turn owns such a cycle, so the session keeps their uuids for a
+ *  `session/cancel`, as `Turn.steeredEchoes` and `Turn.steeredUuids` do for a
+ *  turn's steers. */
+export class CycleSteers {
+  /** Sent, and the echo has not come: Claude Code may still have it queued. */
+  private readonly queued = new Set<string>();
+  /** Echoed into the cycle that runs now. */
+  private readonly taken = new Set<string>();
+
+  sent(uuid: string): void {
+    this.queued.add(uuid);
+  }
+
+  /** Claude Code took the steer `uuid` in. A uuid of another message does
+   *  nothing. */
+  echoed(uuid: string): void {
+    if (this.queued.delete(uuid)) this.taken.add(uuid);
+  }
+
+  /** A result named the steer `uuid`, so its work is done, even when Claude
+   *  Code never replayed it. A uuid of another message does nothing. */
+  answered(uuid: string): void {
+    this.queued.delete(uuid);
+    this.taken.delete(uuid);
+  }
+
+  /** The cycle ended, and with it the work for the steers it took in. A steer
+   *  that Claude Code still has queued runs after the cycle, so it stays. */
+  cycleEnded(): void {
+    this.taken.clear();
+  }
+
+  /** Forget every steer for a `session/cancel`. `queued` are the ones to drop
+   *  from Claude Code's queue, `all` the ones whose work the cancel stops. */
+  cancelled(): { queued: string[]; all: string[] } {
+    const queued = [...this.queued];
+    const all = [...queued, ...this.taken];
+    this.queued.clear();
+    this.taken.clear();
+    return { queued, all };
+  }
+}

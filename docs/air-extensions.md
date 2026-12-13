@@ -1818,7 +1818,8 @@ ACP v2 has no hold: the v2 agent answers `session/prompt` when Claude Code takes
 - The subagent updates, permission requests and elicitations go out after the prompt response.
 - The routing does not change: the native child session, else the root session with the parent tool call in `_meta.claudeCode.parentToolUseId`.
 - The followup cycle after a subagent ends is an autonomous cycle. Its updates go out of a turn. Its result does not end a turn.
-- A steer with no turn in flight starts a new turn, or returns `promptRequired` when the client asks for it.
+- A steer during the followup cycle joins the cycle and returns `injected`.
+- A steer with no turn in flight and no cycle running starts a new turn, or returns `promptRequired` when the client asks for it.
 - `session/cancel` with no turn works as before: the adapter interrupts the SDK query and reports each native subagent session as cancelled.
 - The tool call of a running subagent does not fail the incomplete tool call check of the turn.
 - The [agent file-change report](#agent-file-change-report) of the turn does not include an edit that a subagent makes after the result.

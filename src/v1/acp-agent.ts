@@ -180,6 +180,7 @@ import {
   waitingPrompts,
 } from "./async-task-stop.js";
 import {
+  CycleSteers,
   STEER_METHOD,
   parseSteerRequest,
   type SteerRequest,
@@ -1040,6 +1041,8 @@ export type Session = {
    *  as a message typed in another client, so the uuid is what tells the two
    *  apart. */
   sentUserUuids?: Set<string>;
+  /** The steers that joined a cycle that Claude Code started on its own. */
+  cycleSteers?: CycleSteers;
   /** The adapter commands and their slot, created by `adapterCommandsOf`. */
   adapterCommands?: AdapterCommands;
   /** Remote Control at the start of this query, which Claude Code can ask for
@@ -3517,6 +3520,11 @@ export class ClaudeAcpAgent {
    *  settled, the established default starts a new detached turn; Hosts may opt
    *  into the host-owned `promptRequired` fallback through request `_meta`.
    *
+   *  A model cycle that Claude Code started on its own (the follow-up to a
+   *  finished background command or subagent) takes a steer in the same way,
+   *  with the same priority rules. No turn owns that cycle, so the steer marks
+   *  none, and its output streams via `session/update` as the cycle's does.
+   *
    *  When a turn is in flight this injects (returns `injected`): unlike
    *  `prompt()`, it does NOT create a Turn or enqueue on `turnQueue`; it pushes
    *  an `SDKUserMessage` onto the same streaming input, which the SDK routes
@@ -3540,7 +3548,8 @@ export class ClaudeAcpAgent {
    *  way the turn is marked (`Turn.steeredEchoes`) to settle only once a result
    *  answers the steer.
    *
-   *  When the session is idle, the opt-in path returns `promptRequired` WITHOUT
+   *  When the session is idle (no turn and no such cycle), the opt-in path
+   *  returns `promptRequired` WITHOUT
    *  calling `prompt()`, pushing SDK input, or mutating `turnQueue`: the content
    *  stays Host-owned so the Host can submit it through a standard
    *  `session/prompt`. Without the opt-in, the existing detached `prompt()` and
@@ -3595,7 +3604,10 @@ export class ClaudeAcpAgent {
     // and the active-path push below stay in one synchronous section so the
     // turn cannot settle in the gap between deciding to inject and enqueueing.
     const turnInFlight = (session.turnQueue ?? []).find((turn) => !turn.settled);
-    if (!turnInFlight) {
+    // A model cycle that Claude Code started on its own takes a steer in as a
+    // turn does: the message joins the cycle. No turn owns the cycle, so it has
+    // none to mark below.
+    if (!turnInFlight && !this.runsAutonomousCycle(sessionId)) {
       const failed = (error: unknown) =>
         this.logger.error(`Session ${sessionId}: steered new turn failed: ${error}`);
       const promptRequest: PromptRequest = {
@@ -3652,12 +3664,16 @@ export class ClaudeAcpAgent {
     // time the consumer next runs, and an unmarked result would settle the turn
     // (see Turn.steeredEchoes).
     session.idleCompaction?.disarm("steer");
-    (turnInFlight.steeredEchoes ??= new Set()).add(steeredUuid);
-    (turnInFlight.steeredUuids ??= new Set()).add(steeredUuid);
+    if (turnInFlight) {
+      (turnInFlight.steeredEchoes ??= new Set()).add(steeredUuid);
+      (turnInFlight.steeredUuids ??= new Set()).add(steeredUuid);
+    } else {
+      (session.cycleSteers ??= new CycleSteers()).sent(steeredUuid);
+    }
     // A turn already held for background subagents has a recorded outcome the
     // steer supersedes: move it into the steer lane so one lane owns settlement.
     // The idle handler re-applies the hold through the subagent gate.
-    if (turnInFlight.deferredSettle !== undefined) {
+    if (turnInFlight?.deferredSettle !== undefined) {
       turnInFlight.steeredSettle = turnInFlight.deferredSettle;
       turnInFlight.deferredSettle = undefined;
       // The held turn's work had ended at its result; the steer resumes it.
@@ -6331,6 +6347,14 @@ export class ClaudeAcpAgent {
               // calls below read it too: a result of a cycle Claude Code started
               // that names none of them is not the steered work's result.
               let answersSteer = false;
+              const consumed =
+                message.user_message_uuids ??
+                (message.user_message_uuid !== undefined ? [message.user_message_uuid] : []);
+              // A result that names a steer of a cycle that Claude Code started
+              // on its own ends that steer's work, with or without an echo. The
+              // cycle's own result has an autonomous origin, and a steer that
+              // ran after the cycle has a result of its own.
+              for (const uuid of consumed) session.cycleSteers?.answered(uuid);
               if (!isAutonomousResult) {
                 recordResultForOrphanCommands();
                 await ensureActiveTurn(message.user_message_uuid, message.user_message_uuids);
@@ -6345,9 +6369,6 @@ export class ClaudeAcpAgent {
                 // cancel()'s to account for.
                 const steeredTurn = session.activeTurn;
                 if (!session.cancelled && isSteering(steeredTurn)) {
-                  const consumed =
-                    message.user_message_uuids ??
-                    (message.user_message_uuid !== undefined ? [message.user_message_uuid] : []);
                   for (const uuid of consumed) {
                     steeredTurn.steeredEchoes.delete(uuid);
                     if (steeredTurn.steeredUuids?.has(uuid)) answersSteer = true;
@@ -7312,6 +7333,7 @@ export class ClaudeAcpAgent {
                 ) {
                   session.activeTurn.steeredAwaitingResult = true;
                 }
+                session.cycleSteers?.echoed(message.uuid);
                 // A message typed in another client of the session (Remote
                 // Control from claude.ai or the mobile app). The prompts and
                 // steers of this adapter's client are stamped human too, so
@@ -8080,6 +8102,10 @@ export class ClaudeAcpAgent {
       session.cancelledPrompts.add(turn.promptUuid);
       for (const uuid of turn.steeredUuids ?? []) session.cancelledPrompts.add(uuid);
     }
+    // The steers of a cycle that Claude Code started on its own belong to no
+    // turn. The cancel stops their work too.
+    const cycleSteers = session.cycleSteers?.cancelled();
+    for (const uuid of cycleSteers?.all ?? []) session.cancelledPrompts.add(uuid);
     for (const turn of session.turnQueue ?? []) turn.localCommandAbort?.abort();
     session.pendingExitPlanModeInterruption = undefined;
     session.pendingExitPlanContextReset = undefined;
@@ -8136,6 +8162,10 @@ export class ClaudeAcpAgent {
         this.trackOrphanCommand(session, uuid, "pending");
         abandoned.push(uuid);
       }
+    }
+    for (const uuid of cycleSteers?.queued ?? []) {
+      this.trackOrphanCommand(session, uuid, "pending");
+      abandoned.push(uuid);
     }
     // Capture the orphan-accounting lane before anything can await: the
     // consumer latches msgLifecycleV1 when it drains the first system/init,
@@ -8374,12 +8404,19 @@ export class ClaudeAcpAgent {
     // receipt, so a bare `{}` success from a gateway can't read as "everything
     // was dropped") — keep the count-everything behavior and its
     // activation-time self-heal.
-    if (Array.isArray(receipt?.still_queued) && orphanedTurns.length > 0) {
+    // The queued steers of a cycle that Claude Code started on its own were
+    // seeded as orphans above, as the orphaned turns were, so the receipt
+    // uncounts the dropped ones in the same way.
+    const orphaned = [
+      ...orphanedTurns.map((turn) => turn.promptUuid),
+      ...(cycleSteers?.queued ?? []),
+    ];
+    if (Array.isArray(receipt?.still_queued) && orphaned.length > 0) {
       const stillQueued = new Set(receipt.still_queued);
-      const droppedTurns = orphanedTurns.filter((turn) => !stillQueued.has(turn.promptUuid));
-      const droppedCount = droppedTurns.length;
-      for (const turn of droppedTurns) {
-        session.pendingEmptyInterruptionDiagnosticCommands?.delete(turn.promptUuid);
+      const dropped = orphaned.filter((uuid) => !stillQueued.has(uuid));
+      const droppedCount = dropped.length;
+      for (const uuid of dropped) {
+        session.pendingEmptyInterruptionDiagnosticCommands?.delete(uuid);
       }
       if (lifecycleLane) {
         // Lifecycle lane: forget dropped orphans by uuid. Only entries still
@@ -8391,12 +8428,9 @@ export class ClaudeAcpAgent {
         // the count lane has always had for a dropped-then-run command.)
         // Mostly redundant with the "cancelled"-frame removal, but a receipt
         // survives paths where that frame was never emitted.
-        for (const turn of orphanedTurns) {
-          if (
-            !stillQueued.has(turn.promptUuid) &&
-            session.orphanCommands?.get(turn.promptUuid) === "pending"
-          ) {
-            session.orphanCommands.delete(turn.promptUuid);
+        for (const uuid of dropped) {
+          if (session.orphanCommands?.get(uuid) === "pending") {
+            session.orphanCommands.delete(uuid);
           }
         }
       } else {
@@ -9572,6 +9606,7 @@ export class ClaudeAcpAgent {
   /** End the session's model cycle that Claude Code started on its own, if one
    *  runs. */
   private endAutonomousCycle(sessionId: string): void {
+    if (this.runsAutonomousCycle(sessionId)) this.sessions[sessionId]?.cycleSteers?.cycleEnded();
     this.endForeground(sessionId, AUTONOMOUS_CYCLE);
   }
 
