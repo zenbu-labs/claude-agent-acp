@@ -6347,6 +6347,14 @@ export class ClaudeAcpAgent {
               // calls below read it too: a result of a cycle Claude Code started
               // that names none of them is not the steered work's result.
               let answersSteer = false;
+              const consumed =
+                message.user_message_uuids ??
+                (message.user_message_uuid !== undefined ? [message.user_message_uuid] : []);
+              // A result that names a steer of a cycle that Claude Code started
+              // on its own ends that steer's work, with or without an echo. The
+              // cycle's own result has an autonomous origin, and a steer that
+              // ran after the cycle has a result of its own.
+              for (const uuid of consumed) session.cycleSteers?.answered(uuid);
               if (!isAutonomousResult) {
                 recordResultForOrphanCommands();
                 await ensureActiveTurn(message.user_message_uuid, message.user_message_uuids);
@@ -6361,9 +6369,6 @@ export class ClaudeAcpAgent {
                 // cancel()'s to account for.
                 const steeredTurn = session.activeTurn;
                 if (!session.cancelled && isSteering(steeredTurn)) {
-                  const consumed =
-                    message.user_message_uuids ??
-                    (message.user_message_uuid !== undefined ? [message.user_message_uuid] : []);
                   for (const uuid of consumed) {
                     steeredTurn.steeredEchoes.delete(uuid);
                     if (steeredTurn.steeredUuids?.has(uuid)) answersSteer = true;
@@ -8399,12 +8404,19 @@ export class ClaudeAcpAgent {
     // receipt, so a bare `{}` success from a gateway can't read as "everything
     // was dropped") — keep the count-everything behavior and its
     // activation-time self-heal.
-    if (Array.isArray(receipt?.still_queued) && orphanedTurns.length > 0) {
+    // The queued steers of a cycle that Claude Code started on its own were
+    // seeded as orphans above, as the orphaned turns were, so the receipt
+    // uncounts the dropped ones in the same way.
+    const orphaned = [
+      ...orphanedTurns.map((turn) => turn.promptUuid),
+      ...(cycleSteers?.queued ?? []),
+    ];
+    if (Array.isArray(receipt?.still_queued) && orphaned.length > 0) {
       const stillQueued = new Set(receipt.still_queued);
-      const droppedTurns = orphanedTurns.filter((turn) => !stillQueued.has(turn.promptUuid));
-      const droppedCount = droppedTurns.length;
-      for (const turn of droppedTurns) {
-        session.pendingEmptyInterruptionDiagnosticCommands?.delete(turn.promptUuid);
+      const dropped = orphaned.filter((uuid) => !stillQueued.has(uuid));
+      const droppedCount = dropped.length;
+      for (const uuid of dropped) {
+        session.pendingEmptyInterruptionDiagnosticCommands?.delete(uuid);
       }
       if (lifecycleLane) {
         // Lifecycle lane: forget dropped orphans by uuid. Only entries still
@@ -8416,12 +8428,9 @@ export class ClaudeAcpAgent {
         // the count lane has always had for a dropped-then-run command.)
         // Mostly redundant with the "cancelled"-frame removal, but a receipt
         // survives paths where that frame was never emitted.
-        for (const turn of orphanedTurns) {
-          if (
-            !stillQueued.has(turn.promptUuid) &&
-            session.orphanCommands?.get(turn.promptUuid) === "pending"
-          ) {
-            session.orphanCommands.delete(turn.promptUuid);
+        for (const uuid of dropped) {
+          if (session.orphanCommands?.get(uuid) === "pending") {
+            session.orphanCommands.delete(uuid);
           }
         }
       } else {

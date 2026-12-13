@@ -89,6 +89,13 @@ export class CycleSteers {
     if (this.queued.delete(uuid)) this.taken.add(uuid);
   }
 
+  /** A result named the steer `uuid`, so its work is done, even when Claude
+   *  Code never replayed it. A uuid of another message does nothing. */
+  answered(uuid: string): void {
+    this.queued.delete(uuid);
+    this.taken.delete(uuid);
+  }
+
   /** The cycle ended, and with it the work for the steers it took in. A steer
    *  that Claude Code still has queued runs after the cycle, so it stays. */
   cycleEnded(): void {

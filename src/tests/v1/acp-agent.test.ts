@@ -26860,6 +26860,55 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
     await session.consumer;
   });
 
+  it("forgets the steer of a cycle that Claude Code started on its own once a result names it", async () => {
+    const { agent, events } = chunkCapturingAgent();
+    let release!: () => void;
+    const cancelled = new Promise<void>((resolve) => (release = resolve));
+
+    injectGeneratorSession(agent, (input) => {
+      async function* messageGenerator() {
+        const iter = input[Symbol.asyncIterator]();
+        const u1 = await iter.next();
+        yield userEcho(u1.value);
+        yield running();
+        yield resultMessage();
+        yield idle();
+        yield assistantText("background note");
+        // Claude Code answers the steer without replaying it.
+        const steered = await iter.next();
+        yield assistantText("steered answer");
+        yield resultMessage({
+          origin: { kind: "task-notification" },
+          user_message_uuid: steered.value.uuid,
+          user_message_uuids: [steered.value.uuid],
+        });
+        yield idle();
+        await cancelled;
+      }
+      return messageGenerator();
+    });
+    const session = agent.sessions["test-session"]!;
+    const cancelAsyncMessage = vi.fn(async (_uuid: string) => true);
+    Object.assign(session.query, { cancelAsyncMessage });
+
+    await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "one" }] });
+    await waitFor(() => events.includes("chunk:background note"));
+    await agent.steer({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "also check the tests" }],
+      _meta: { steering: { priority: "next" } },
+    });
+    await waitFor(() => !(agent as any).runsAutonomousCycle("test-session"));
+
+    await agent.cancel({ sessionId: "test-session" });
+
+    expect(cancelAsyncMessage).not.toHaveBeenCalled();
+    expect(session.orphanCommands?.size ?? 0).toBe(0);
+    expect(session.pendingOrphanResults ?? 0).toBe(0);
+    release();
+    await session.consumer;
+  });
+
   it("preserves a queued turn's streamed answer across an interleaved autonomous result", async () => {
     // Mid-message echo lag: a queued turn's deltas can stream before its echo
     // activates it (activeTurn still null). An autonomous result landing in
