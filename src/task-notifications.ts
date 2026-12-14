@@ -1,3 +1,4 @@
+import type { HookCallback, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 /**
  * The `<task-notification>` inputs that Claude Code writes to a transcript
  * when a background task stops. The replay of a session (`v1/acp-agent.ts`) and
@@ -72,4 +73,33 @@ export function taskNotificationsOf(content: unknown): PersistedTaskNotification
     }
   }
   return notifications;
+}
+
+/**
+ * A `UserPromptSubmit` hook that hands each `<task-notification>` prompt
+ * Claude Code submits on its own (a `Monitor` event, the check-in of a quiet
+ * shell, a task that stopped) to `forward` as the user message that Claude
+ * Code writes to its transcript for it, with `origin.kind`
+ * `"task-notification"`. Claude Code 2.1.334 sends no SDK user message for
+ * such a prompt, even with `--replay-user-messages`, so this hook is the only
+ * place the adapter sees it. The hook input has no origin: a prompt counts
+ * when its text starts with the tag.
+ */
+export function taskNotificationPromptHook(
+  forward: (message: SDKUserMessage) => Promise<void>,
+): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== "UserPromptSubmit") return { continue: true };
+    if (!input.prompt.trimStart().startsWith(`<${TASK_NOTIFICATION_TAG}>`))
+      return { continue: true };
+    await forward({
+      type: "user",
+      message: { role: "user", content: input.prompt },
+      parent_tool_use_id: null,
+      session_id: input.session_id,
+      ...(input.prompt_id ? { uuid: input.prompt_id as SDKUserMessage["uuid"] } : {}),
+      origin: { kind: "task-notification" },
+    });
+    return { continue: true };
+  };
 }
