@@ -2885,6 +2885,61 @@ describe("createSession options merging", () => {
       );
     });
 
+    it("forwards the task-notification prompts Claude Code submits itself to a client that asks for them", async () => {
+      const extNotifications: { method: string; params: any }[] = [];
+      const observedAgent = new ClaudeAcpAgent({
+        ...createMockClient(),
+        extNotification: async (method: string, params: any) => {
+          extNotifications.push({ method, params });
+        },
+      } as unknown as AcpClient);
+      await observedAgent.newSession({ cwd: process.cwd(), mcpServers: [] });
+      expect(capturedOptions!.hooks?.UserPromptSubmit).toBeUndefined();
+
+      const { sessionId } = await observedAgent.newSession({
+        cwd: process.cwd(),
+        mcpServers: [],
+        _meta: {
+          claudeCode: { emitRawSDKMessages: [{ type: "user", origin: "task-notification" }] },
+        },
+      });
+      const callback = (capturedOptions!.hooks?.UserPromptSubmit!.at(-1) as any).hooks[0];
+      const event =
+        '<task-notification>\n<task-id>b1</task-id>\n<summary>Monitor event: "ticks"</summary>\n<event>tick 1</event>\n</task-notification>';
+      const base = {
+        hook_event_name: "UserPromptSubmit",
+        session_id: sessionId,
+        transcript_path: "",
+        cwd: process.cwd(),
+      };
+      for (const [prompt, id] of [
+        ["what changed?", "p1"],
+        [event, "p2"],
+      ]) {
+        const out = await callback({ ...base, prompt, prompt_id: id }, undefined, {
+          signal: new AbortController().signal,
+        });
+        expect(out).toEqual({ continue: true });
+      }
+
+      expect(extNotifications).toEqual([
+        {
+          method: "_claude/sdkMessage",
+          params: {
+            sessionId,
+            message: {
+              type: "user",
+              message: { role: "user", content: event },
+              parent_tool_use_id: null,
+              session_id: sessionId,
+              uuid: "p2",
+              origin: { kind: "task-notification" },
+            },
+          },
+        },
+      ]);
+    });
+
     it("syncs adapter model state when a PostModelSwitch hook reports an external switch", async () => {
       // A `/model <name>` command typed as a prompt switches the session's
       // model with no refusal-fallback frame; the registered PostModelSwitch

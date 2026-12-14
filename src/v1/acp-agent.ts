@@ -406,7 +406,11 @@ import {
   observeExitPlanToolResults,
 } from "../exit-plan.js";
 import { AGENT_CONFIG_ID, DEFAULT_AGENT_ID } from "../session-config-ids.js";
-import { type PersistedTaskNotification, taskNotificationsOf } from "../task-notifications.js";
+import {
+  type PersistedTaskNotification,
+  taskNotificationPromptHook,
+  taskNotificationsOf,
+} from "../task-notifications.js";
 import { formatUsageResponse, isUsageCommandText, parseUsageResponse } from "../usage-markdown.js";
 
 import { parseMcpCommand, runMcpCommand } from "../mcp-command.js";
@@ -1856,6 +1860,23 @@ export class ClaudeAcpAgent {
    * after the parent's prompt response. Every other client keeps the hold of
    * `Turn.deferredSettle`.
    */
+  /** The send of `message` when the session asked for it, else `undefined`.
+   *  Not async: the stream consumer awaits only a send, since an extra
+   *  microtask per message reorders its turn settlement (owedTrailingIdles). */
+  private emitRawMessage(
+    session: Session,
+    sessionId: string,
+    message: { type: string; subtype?: string; origin?: SDKMessageOrigin },
+  ): Promise<void> | undefined {
+    if (!session.emitRawSDKMessages || !shouldEmitRawMessage(session.emitRawSDKMessages, message)) {
+      return undefined;
+    }
+    return this.client.extNotification("_claude/sdkMessage", {
+      sessionId,
+      message: message as Record<string, unknown>,
+    });
+  }
+
   private endsTurnsWithLiveSubagents(): boolean {
     return (
       subagentForm(this.clientCapabilities) === "rfd" ||
@@ -5214,15 +5235,8 @@ export class ClaudeAcpAgent {
           return;
         }
 
-        if (
-          session.emitRawSDKMessages &&
-          shouldEmitRawMessage(session.emitRawSDKMessages, message)
-        ) {
-          await this.client.extNotification("_claude/sdkMessage", {
-            sessionId: params.sessionId,
-            message: message as Record<string, unknown>,
-          });
-        }
+        const emitted = this.emitRawMessage(session, params.sessionId, message);
+        if (emitted) await emitted;
 
         // CLIs 2.1.206+ (capability msg_lifecycle_v1) report the fate of every
         // uuid-stamped queued command (queued/started/completed/cancelled/
@@ -11399,6 +11413,24 @@ export class ClaudeAcpAgent {
             ],
           },
         ],
+        ...(shouldEmitRawMessage(
+          sessionMeta?.claudeCode?.emitRawSDKMessages ?? false,
+          TASK_NOTIFICATION_PROMPT,
+        )
+          ? {
+              UserPromptSubmit: [
+                ...(userProvidedOptions?.hooks?.UserPromptSubmit ?? []),
+                {
+                  hooks: [
+                    taskNotificationPromptHook(async (message) => {
+                      const session = this.sessions[sessionId];
+                      if (session) await this.emitRawMessage(session, sessionId, message);
+                    }),
+                  ],
+                },
+              ],
+            }
+          : {}),
       },
       ...(creationOpts.resume !== undefined && { resume: creationOpts.resume }),
       ...(creationOpts.resume !== undefined &&
@@ -12072,6 +12104,11 @@ export class ClaudeAcpAgent {
       });
   }
 }
+
+const TASK_NOTIFICATION_PROMPT = {
+  type: "user",
+  origin: { kind: "task-notification" },
+} as const;
 
 function shouldEmitRawMessage(
   config: boolean | SDKMessageFilter[],
