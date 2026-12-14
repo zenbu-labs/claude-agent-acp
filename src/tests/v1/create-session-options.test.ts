@@ -2932,7 +2932,6 @@ describe("createSession options merging", () => {
               message: { role: "user", content: event },
               parent_tool_use_id: null,
               session_id: sessionId,
-              uuid: "p2",
               origin: { kind: "task-notification" },
             },
           },
