@@ -83,7 +83,8 @@ export function taskNotificationsOf(content: unknown): PersistedTaskNotification
  * `"task-notification"`. Claude Code 2.1.334 sends no SDK user message for
  * such a prompt, even with `--replay-user-messages`, so this hook is the only
  * place the adapter sees it. The hook input has no origin: a prompt counts
- * when its text starts with the tag.
+ * when its text starts with the tag. The message has no `uuid`: the hook's
+ * `prompt_id` is not the uuid of the transcript message.
  */
 export function taskNotificationPromptHook(
   forward: (message: SDKUserMessage) => Promise<void>,
@@ -97,7 +98,6 @@ export function taskNotificationPromptHook(
       message: { role: "user", content: input.prompt },
       parent_tool_use_id: null,
       session_id: input.session_id,
-      ...(input.prompt_id ? { uuid: input.prompt_id as SDKUserMessage["uuid"] } : {}),
       origin: { kind: "task-notification" },
     });
     return { continue: true };
