@@ -164,7 +164,9 @@ The separate `_session/steering` request steers that turn.
 A client names a steer with `_meta.steering.messageId`.
 `_session/steering/cancel` with `{sessionId, messageId}` takes that steer back while Claude Code has not taken it in.
 The response is `{cancelled: true}` when Claude Code dropped the steer, and `{cancelled: false}` when the steer already reached the turn.
-A turn with no other steer then ends at its own result.
+A turn with no other steer then ends by the rules of its own result, including the hold for background subagents.
+A steer stays when its turn waits on it to answer a failed result.
+Withdrawing a `/goal` steer restores the goal that the steer replaced.
 
 The v2 core (`src/v2/`) serves an AIR client only the extensions that ACP v2 does not cover.
 Its `initialize` response lists `agentFileChangeReport`, `recommendedValue` and `knownModels`.

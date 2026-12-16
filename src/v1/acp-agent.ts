@@ -899,6 +899,11 @@ type Turn = {
   /** What a steered turn settles with once its steered work has run: the outcome
    *  of its latest result, so its usage covers every cycle the turn ran. */
   steeredSettle?: TurnOutcome;
+  // fixme: placeholder copy
+  /** Set when `steeredSettle` stands in for a failed result while a steer is
+   *  queued: only the steer's own result can settle such a turn, so its steers
+   *  cannot be withdrawn. */
+  steeredFailure?: boolean;
   carriedUsage?: AccumulatedUsage;
   /** `carriedUsage`'s per-model counterpart, so a turn that survives a
    *  clear-context restart keeps the `_meta.quota` rows it earned pre-restart. */
@@ -1057,9 +1062,9 @@ export type Session = {
   /** The steers that joined a cycle that Claude Code started on its own. */
   cycleSteers?: CycleSteers;
   // fixme: placeholder copy
-  /** Set by the consumer: settles the active turn when `cancelSteer` withdrew
-   *  its last steer after the idle it would settle at had already passed. */
-  settleWithdrawnSteer?: () => Promise<void>;
+  /** Set by the consumer: settles `turn` by the ordinary result rules once
+   *  `cancelSteer` withdrew its last steer after its result came. */
+  settleWithdrawnSteer?: (turn: Turn) => Promise<void>;
   /** The adapter commands and their slot, created by `adapterCommandsOf`. */
   adapterCommands?: AdapterCommands;
   /** Remote Control at the start of this query, which Claude Code can ask for
@@ -1582,6 +1587,7 @@ function leaveSteerLane(turn: Turn): void {
   turn.steeredIds = undefined;
   turn.steeredAwaitingResult = undefined;
   turn.steeredSettle = undefined;
+  turn.steeredFailure = undefined;
 }
 
 /** Disarm the force-cancel backstop (see Session.forceCancelTimer). Every
@@ -3747,7 +3753,12 @@ export class ClaudeAcpAgent {
     const cancelAsyncMessage = (
       session.query as Query & { cancelAsyncMessage?: (uuid: string) => Promise<boolean> }
     ).cancelAsyncMessage;
-    if (uuid === undefined || session.queryClosed || typeof cancelAsyncMessage !== "function") {
+    if (
+      uuid === undefined ||
+      turn?.steeredFailure ||
+      session.queryClosed ||
+      typeof cancelAsyncMessage !== "function"
+    ) {
       return { cancelled: false };
     }
     let cancelled = false;
@@ -3761,6 +3772,11 @@ export class ClaudeAcpAgent {
     }
     if (!cancelled) return { cancelled: false };
     session.sentUserUuids?.delete(uuid);
+    const goal = session.pendingGoalUpdate;
+    if (goal?.commandUuid === uuid) {
+      session.pendingGoalUpdate = undefined;
+      await this.publishGoal(params.sessionId, goal.previous ?? null);
+    }
     if (!turn) {
       session.cycleSteers?.withdrawn(uuid);
       return { cancelled: true };
@@ -3775,9 +3791,8 @@ export class ClaudeAcpAgent {
       !turn.steeredUuids?.size
     ) {
       if (turn.steeredSettle === undefined) leaveSteerLane(turn);
-      else turn.steeredAwaitingResult = false;
+      else await session.settleWithdrawnSteer?.(turn);
     }
-    await session.settleWithdrawnSteer?.();
     return { cancelled: true };
   }
 
@@ -4647,19 +4662,6 @@ export class ClaudeAcpAgent {
       }
     };
 
-    const settleReadySteered = async (steered: Turn & { steeredSettle: TurnOutcome }) => {
-      steered.deferredSettle = steered.steeredSettle;
-      // A hold delays v1's answer; the turn's work ends here.
-      this.endForeground(params.sessionId, steered);
-      leaveSteerLane(steered);
-      await settleDeferredIfDrained();
-    };
-
-    session.settleWithdrawnSteer = async () => {
-      if (session.lastSessionState !== "idle" || !isSteeredSettleReady(session.activeTurn)) return;
-      await settleReadySteered(session.activeTurn);
-    };
-
     /** Settle the active turn with `outcome` now — unless subagents it
      *  spawned are still live, in which case store the outcome and hold the
      *  turn open (see Turn.deferredSettle). Every result-time settle of a
@@ -4694,6 +4696,23 @@ export class ClaudeAcpAgent {
       } else {
         await settleActive(outcome);
       }
+    };
+
+    session.settleWithdrawnSteer = async (turn) => {
+      if (
+        turn !== session.activeTurn ||
+        !isSteering(turn) ||
+        turn.steeredEchoes.size > 0 ||
+        (turn.steeredUuids?.size ?? 0) > 0 ||
+        turn.steeredSettle === undefined
+      ) {
+        return;
+      }
+      const outcome = turn.steeredSettle;
+      leaveSteerLane(turn);
+      // The result recorded no trailing idle while the steer was queued.
+      if (session.lastSessionState !== "idle") session.owedTrailingIdles++;
+      await settleOrDefer(outcome);
     };
 
     /** Sends `report`, which ends the tool call `toolCallId` without its result
@@ -5792,7 +5811,13 @@ export class ClaudeAcpAgent {
                     // Via the subagent gate, not settleActive: a steered turn
                     // can also have spawned background subagents, which own it
                     // from here (settles now if none is live, holds otherwise).
-                    await settleReadySteered(session.activeTurn);
+                    const outcome = session.activeTurn.steeredSettle;
+                    const steered: Turn = session.activeTurn;
+                    steered.deferredSettle = outcome;
+                    // A hold delays v1's answer; the turn's work ends here.
+                    this.endForeground(params.sessionId, steered);
+                    leaveSteerLane(steered);
+                    await settleDeferredIfDrained();
                   } else if (session.owedTrailingIdles > 0) {
                     // Absorb a settled turn's trailing idle. Also covers a
                     // cancel that landed between a turn's counted result and
@@ -6921,6 +6946,7 @@ export class ClaudeAcpAgent {
                 isSteering(session.activeTurn) &&
                 session.activeTurn.steeredEchoes.size > 0
               ) {
+                session.activeTurn.steeredFailure = true;
                 await settleOrDefer(turnOutcome(session, "end_turn"));
                 break;
               }
