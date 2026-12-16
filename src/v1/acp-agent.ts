@@ -4680,6 +4680,7 @@ export class ClaudeAcpAgent {
       // so the last result and its usage win.
       if (isSteering(session.activeTurn)) {
         session.activeTurn.steeredSettle = outcome;
+        session.activeTurn.steeredFailure = undefined;
         // Only a result of the steered work ends the wait for it (see
         // Turn.steeredAwaitingResult).
         if (steeredWork) session.activeTurn.steeredAwaitingResult = false;
@@ -4710,8 +4711,16 @@ export class ClaudeAcpAgent {
       }
       const outcome = turn.steeredSettle;
       leaveSteerLane(turn);
+      const running = session.lastSessionState !== "idle";
       // The result recorded no trailing idle while the steer was queued.
-      if (session.lastSessionState !== "idle") session.owedTrailingIdles++;
+      if (running) session.owedTrailingIdles++;
+      // A subagent's followup can still be running: hold the turn as its result
+      // would have, for the followup result or the idle to settle.
+      if (running && turn.spawnedTaskIds?.size && !this.endsTurnsWithLiveSubagents()) {
+        turn.deferredSettle = outcome;
+        this.endForeground(params.sessionId, turn);
+        return;
+      }
       await settleOrDefer(outcome);
     };
 
@@ -6946,8 +6955,8 @@ export class ClaudeAcpAgent {
                 isSteering(session.activeTurn) &&
                 session.activeTurn.steeredEchoes.size > 0
               ) {
-                session.activeTurn.steeredFailure = true;
                 await settleOrDefer(turnOutcome(session, "end_turn"));
+                if (isSteering(session.activeTurn)) session.activeTurn.steeredFailure = true;
                 break;
               }
 
