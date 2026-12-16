@@ -142,7 +142,7 @@ The `initialize` response of an AIR client carries the agent side of the extensi
         }
       }
     },
-    "steering": { "supported": true }
+    "steering": { "supported": true, "cancel": true }
   }
 }
 ```
@@ -158,6 +158,12 @@ It waits while a root or child permission request or elicitation is open.
 The adapter does not advertise `claudeCode.promptQueueing` on v2.
 On ACP v1, an ordinary `session/prompt` queues behind the current turn.
 The separate `_session/steering` request steers that turn.
+
+<!-- fixme: placeholder copy -->
+A client names a steer with `_meta.steering.messageId`.
+`_session/steering/cancel` with `{sessionId, messageId}` takes that steer back while Claude Code has not taken it in.
+The response is `{cancelled: true}` when Claude Code dropped the steer, and `{cancelled: false}` when the steer already reached the turn.
+A turn with no other steer then ends at its own result.
 
 The v2 core (`src/v2/`) serves an AIR client only the extensions that ACP v2 does not cover.
 Its `initialize` response lists `agentFileChangeReport`, `recommendedValue` and `knownModels`.
@@ -239,6 +245,7 @@ The adapter keeps them where they are.
 | `terminal_output_delta` | client `initialize` `clientCapabilities._meta.terminal_output_delta: true`; tool call `_meta.terminal_output_delta = {terminal_id, data}` | The client appends the command output. The flag also enables the terminal channel. |
 | `is_mcp_tool_call`      | `tool_call._meta.is_mcp_tool_call: true`, AIR only                                                                                        | The tool call is an MCP tool call (`mcp__*`).                                      |
 | `steering`              | `initialize` response `_meta.steering = {supported: true}`                                                                                | The agent accepts `_session/steering` for a running turn.                          |
+| `steering.cancel`       | `initialize` response `_meta.steering.cancel: true`                                                                                       | The agent accepts `_session/steering/cancel`.                                      |
 | `quota`                 | `PromptResponse._meta.quota`                                                                                                              | Token usage of the turn, also split by model.                                      |
 | `authStatus`            | `initialize` response `agentCapabilities._meta.authStatus`                                                                                | The agent pushes `_auth/status_update`. The object carries no payload.             |
 | `promptSuggestions`     | `session_info_update._meta.promptSuggestions = {suggestions: [{text}]}`, AIR only                                                         | The prompt the agent predicts for the next turn. An empty list clears it.          |
