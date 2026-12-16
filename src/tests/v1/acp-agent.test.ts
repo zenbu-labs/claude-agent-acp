@@ -29892,7 +29892,59 @@ describe("turn steering (_session/steering)", () => {
     await session.consumer;
   });
 
-  it("holds a turn that spawned subagents for its followup when its last steer is withdrawn", async () => {
+  it("holds a turn whose result held it for subagents when its last steer is withdrawn", async () => {
+    const timeline: string[] = [];
+    const agent = new ClaudeAcpAgent(timelineClient(timeline), { log: () => {}, error: () => {} });
+    let steered!: () => void;
+    const steeredGate = new Promise<void>((resolve) => (steered = resolve));
+    let idle!: () => void;
+    const idleGate = new Promise<void>((resolve) => (idle = resolve));
+
+    injectGeneratorSession(agent, (input) => {
+      async function* messageGenerator() {
+        const iter = input[Symbol.asyncIterator]();
+        const u1 = await iter.next();
+        yield { type: "system", subtype: "session_state_changed", state: "running" };
+        yield userEcho(u1.value);
+        yield createAssistantText("working on it");
+        await steeredGate;
+        yield createResultMessage();
+        await idleGate;
+        yield idleMessage();
+      }
+      return messageGenerator();
+    });
+    const session = agent.sessions["test-session"]!;
+    Object.assign(session.query, { cancelAsyncMessage: vi.fn(async () => true) });
+
+    let settled = false;
+    const turn = agent
+      .prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "start" }] })
+      .finally(() => (settled = true));
+    await waitFor(() => timeline.includes("working on it"));
+    await agent.steer({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "also handle X" }],
+      _meta: { steering: { priority: "next", messageId: "steer-1" } },
+    });
+    steered();
+    await waitFor(() => session.activeTurn?.steeredSettle !== undefined);
+    session.activeTurn!.steeredHeld = true;
+
+    expect(await agent.cancelSteer({ sessionId: "test-session", messageId: "steer-1" })).toEqual({
+      cancelled: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(settled).toBe(false);
+    expect(session.activeTurn?.deferredSettle).toBeDefined();
+
+    idle();
+    expect((await turn).stopReason).toBe("end_turn");
+    await session.consumer;
+    expect(session.owedTrailingIdles).toBe(0);
+  });
+
+  it("settles a turn whose synchronous subagent finished when its last steer is withdrawn", async () => {
     const timeline: string[] = [];
     const agent = new ClaudeAcpAgent(timelineClient(timeline), { log: () => {}, error: () => {} });
     let steered!: () => void;
@@ -29934,12 +29986,10 @@ describe("turn steering (_session/steering)", () => {
     expect(await agent.cancelSteer({ sessionId: "test-session", messageId: "steer-1" })).toEqual({
       cancelled: true,
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(settled).toBe(false);
-    expect(session.activeTurn?.deferredSettle).toBeDefined();
+    expect((await turn).stopReason).toBe("end_turn");
+    expect(settled).toBe(true);
 
     idle();
-    expect((await turn).stopReason).toBe("end_turn");
     await session.consumer;
     expect(session.owedTrailingIdles).toBe(0);
   });

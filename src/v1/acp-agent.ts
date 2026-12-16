@@ -904,6 +904,10 @@ type Turn = {
    *  queued: only the steer's own result can settle such a turn, so its steers
    *  cannot be withdrawn. */
   steeredFailure?: boolean;
+  // fixme: placeholder copy
+  /** Set when a result recorded in `steeredSettle` would have held the turn for
+   *  its background subagents, so a withdrawal of its last steer holds it. */
+  steeredHeld?: boolean;
   carriedUsage?: AccumulatedUsage;
   /** `carriedUsage`'s per-model counterpart, so a turn that survives a
    *  clear-context restart keeps the `_meta.quota` rows it earned pre-restart. */
@@ -1588,6 +1592,7 @@ function leaveSteerLane(turn: Turn): void {
   turn.steeredAwaitingResult = undefined;
   turn.steeredSettle = undefined;
   turn.steeredFailure = undefined;
+  turn.steeredHeld = undefined;
 }
 
 /** Disarm the force-cancel backstop (see Session.forceCancelTimer). Every
@@ -3719,6 +3724,7 @@ export class ClaudeAcpAgent {
     // The idle handler re-applies the hold through the subagent gate.
     if (turnInFlight?.deferredSettle !== undefined) {
       turnInFlight.steeredSettle = turnInFlight.deferredSettle;
+      turnInFlight.steeredHeld = true;
       turnInFlight.deferredSettle = undefined;
       // The held turn's work had ended at its result; the steer resumes it.
       this.startForeground(sessionId, turnInFlight);
@@ -4681,6 +4687,7 @@ export class ClaudeAcpAgent {
       if (isSteering(session.activeTurn)) {
         session.activeTurn.steeredSettle = outcome;
         session.activeTurn.steeredFailure = undefined;
+        if (turnAwaitingSubagents(session.activeTurn)) session.activeTurn.steeredHeld = true;
         // Only a result of the steered work ends the wait for it (see
         // Turn.steeredAwaitingResult).
         if (steeredWork) session.activeTurn.steeredAwaitingResult = false;
@@ -4710,15 +4717,17 @@ export class ClaudeAcpAgent {
         return;
       }
       const outcome = turn.steeredSettle;
+      const held = turn.steeredHeld === true;
       leaveSteerLane(turn);
       const running = session.lastSessionState !== "idle";
       // The result recorded no trailing idle while the steer was queued.
       if (running) session.owedTrailingIdles++;
-      // A subagent's followup can still be running: hold the turn as its result
-      // would have, for the followup result or the idle to settle.
-      if (running && turn.spawnedTaskIds?.size && !this.endsTurnsWithLiveSubagents()) {
+      // A result that held the turn for its background subagents holds it
+      // again, for their followup result or the idle to settle.
+      if (held && !this.endsTurnsWithLiveSubagents()) {
         turn.deferredSettle = outcome;
         this.endForeground(params.sessionId, turn);
+        if (!running) await settleDeferredIfDrained();
         return;
       }
       await settleOrDefer(outcome);
