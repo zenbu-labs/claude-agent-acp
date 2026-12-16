@@ -160,6 +160,7 @@ On ACP v1, an ordinary `session/prompt` queues behind the current turn.
 The separate `_session/steering` request steers that turn.
 
 <!-- fixme: placeholder copy -->
+
 A client names a steer with `_meta.steering.messageId`.
 `_session/steering/cancel` with `{sessionId, messageId}` takes that steer back while Claude Code has not taken it in.
 The response is `{cancelled: true}` when Claude Code dropped the steer, and `{cancelled: false}` when the steer already reached the turn.
