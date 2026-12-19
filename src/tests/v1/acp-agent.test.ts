@@ -28584,13 +28584,20 @@ describe("turn steering (_session/steering)", () => {
     await agent.sessions["test-session"]?.consumer;
   });
 
-  function landingClient(landed: { messageId?: string; text?: string; before: string[] }[], timeline: string[]) {
+  function landingClient(
+    landed: { messageId?: string; text?: string; before: string[] }[],
+    timeline: string[],
+  ) {
     return {
       sessionUpdate: async (notification: any) => {
         const update = notification.update;
         if (update?.sessionUpdate === "agent_message_chunk") timeline.push(update.content?.text);
         if (update?.sessionUpdate === "user_message_chunk") {
-          landed.push({ messageId: update.messageId, text: update.content?.text, before: [...timeline] });
+          landed.push({
+            messageId: update.messageId,
+            text: update.content?.text,
+            before: [...timeline],
+          });
         }
       },
     } as unknown as AcpClient;
@@ -28616,13 +28623,19 @@ describe("turn steering (_session/steering)", () => {
           const steered = await iter.next();
           if (replays) yield userEcho(steered.value);
           yield createAssistantText("after the steer");
-          yield { ...createResultMessage(), user_message_uuids: [u1.value.uuid, steered.value.uuid] };
+          yield {
+            ...createResultMessage(),
+            user_message_uuids: [u1.value.uuid, steered.value.uuid],
+          };
           yield idleMessage();
         }
         return messageGenerator();
       });
 
-      const turn = agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "start" }] });
+      const turn = agent.prompt({
+        sessionId: "test-session",
+        prompt: [{ type: "text", text: "start" }],
+      });
       await waitFor(() => timeline.includes("before the steer"));
       await agent.steer({
         sessionId: "test-session",
@@ -28660,7 +28673,10 @@ describe("turn steering (_session/steering)", () => {
     const query = agent.sessions["test-session"].query as any;
     query.cancelAsyncMessage = vi.fn(async () => true);
 
-    const turn = agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "start" }] });
+    const turn = agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "start" }],
+    });
     await waitFor(() => !!agent.sessions["test-session"]?.activeTurn);
     await agent.steer({
       sessionId: "test-session",
