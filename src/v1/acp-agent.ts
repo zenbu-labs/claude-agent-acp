@@ -1066,6 +1066,11 @@ export type Session = {
   /** The steers that joined a cycle that Claude Code started on its own. */
   cycleSteers?: CycleSteers;
   // fixme: placeholder copy
+  /** The steers sent with a client `messageId` that Claude Code has not taken
+   *  in yet, by uuid. Taking one in reports it as a `user_message_chunk` with
+   *  that `messageId`, so the client learns where the steer joined the turn. */
+  steerLandings?: Map<string, { messageId: string; prompt: PromptRequest["prompt"] }>;
+  // fixme: placeholder copy
   /** Set by the consumer: settles `turn` by the ordinary result rules once
    *  `cancelSteer` withdrew its last steer after its result came. */
   settleWithdrawnSteer?: (turn: Turn) => Promise<void>;
@@ -3719,6 +3724,9 @@ export class ClaudeAcpAgent {
     } else {
       (session.cycleSteers ??= new CycleSteers()).sent(steeredUuid, messageId);
     }
+    if (messageId) {
+      (session.steerLandings ??= new Map()).set(steeredUuid, { messageId, prompt: params.prompt });
+    }
     // A turn already held for background subagents has a recorded outcome the
     // steer supersedes: move it into the steer lane so one lane owns settlement.
     // The idle handler re-applies the hold through the subagent gate.
@@ -3778,6 +3786,7 @@ export class ClaudeAcpAgent {
     }
     if (!cancelled) return { cancelled: false };
     session.sentUserUuids?.delete(uuid);
+    session.steerLandings?.delete(uuid);
     const goal = session.pendingGoalUpdate;
     if (goal?.commandUuid === uuid) {
       session.pendingGoalUpdate = undefined;
@@ -4004,6 +4013,17 @@ export class ClaudeAcpAgent {
       logError: (message, error) => this.logger.error(message, error),
     });
     session.contextCompaction = compaction;
+    const announceSteer = async (uuid: string) => {
+      const landing = session.steerLandings?.get(uuid);
+      if (!landing) return;
+      session.steerLandings?.delete(uuid);
+      for (const content of landing.prompt) {
+        await sendUpdate({
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "user_message_chunk", messageId: landing.messageId, content },
+        });
+      }
+    };
     const sendUpdate = async (notification: AcpSessionNotification) => {
       const { update } = notification;
       const claudeMeta = update._meta?.claudeCode as
@@ -6493,6 +6513,7 @@ export class ClaudeAcpAgent {
               // cycle's own result has an autonomous origin, and a steer that
               // ran after the cycle has a result of its own.
               for (const uuid of consumed) session.cycleSteers?.answered(uuid);
+              for (const uuid of consumed) await announceSteer(uuid);
               if (!isAutonomousResult) {
                 recordResultForOrphanCommands();
                 await ensureActiveTurn(message.user_message_uuid, message.user_message_uuids);
@@ -7473,6 +7494,7 @@ export class ClaudeAcpAgent {
                   session.activeTurn.steeredAwaitingResult = true;
                 }
                 session.cycleSteers?.echoed(message.uuid);
+                await announceSteer(message.uuid);
                 // A message typed in another client of the session (Remote
                 // Control from claude.ai or the mobile app). The prompts and
                 // steers of this adapter's client are stamped human too, so
@@ -8244,6 +8266,7 @@ export class ClaudeAcpAgent {
     // The steers of a cycle that Claude Code started on its own belong to no
     // turn. The cancel stops their work too.
     const cycleSteers = session.cycleSteers?.cancelled();
+    session.steerLandings?.clear();
     for (const uuid of cycleSteers?.all ?? []) session.cancelledPrompts.add(uuid);
     for (const turn of session.turnQueue ?? []) turn.localCommandAbort?.abort();
     session.pendingExitPlanModeInterruption = undefined;
