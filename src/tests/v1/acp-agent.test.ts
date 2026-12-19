@@ -28584,6 +28584,117 @@ describe("turn steering (_session/steering)", () => {
     await agent.sessions["test-session"]?.consumer;
   });
 
+  function landingClient(
+    landed: { messageId?: string; text?: string; before: string[] }[],
+    timeline: string[],
+  ) {
+    return {
+      sessionUpdate: async (notification: any) => {
+        const update = notification.update;
+        if (update?.sessionUpdate === "agent_message_chunk") timeline.push(update.content?.text);
+        if (update?.sessionUpdate === "user_message_chunk") {
+          landed.push({
+            messageId: update.messageId,
+            text: update.content?.text,
+            before: [...timeline],
+          });
+        }
+      },
+    } as unknown as AcpClient;
+  }
+
+  for (const [name, replays] of [
+    ["when Claude Code replays it", true],
+    ["when only a result names it", false],
+  ] as const) {
+    it(`reports a steer with its messageId where Claude Code took it in, ${name}`, async () => {
+      const landed: { messageId?: string; text?: string; before: string[] }[] = [];
+      const timeline: string[] = [];
+      let steeredUuid: string | undefined;
+      const agent = new ClaudeAcpAgent(landingClient(landed, timeline), {
+        log: () => {},
+        error: () => {},
+      });
+      injectGeneratorSession(agent, (input) => {
+        async function* messageGenerator() {
+          const iter = input[Symbol.asyncIterator]();
+          const u1 = await iter.next();
+          yield userEcho(u1.value);
+          yield createAssistantText("before the steer");
+          const steered = await iter.next();
+          steeredUuid = steered.value.uuid;
+          if (replays) yield userEcho(steered.value);
+          yield createAssistantText("after the steer");
+          yield {
+            ...createResultMessage(),
+            user_message_uuids: [u1.value.uuid, steered.value.uuid],
+          };
+          yield idleMessage();
+        }
+        return messageGenerator();
+      });
+
+      const turn = agent.prompt({
+        sessionId: "test-session",
+        prompt: [{ type: "text", text: "start" }],
+      });
+      await waitFor(() => timeline.includes("before the steer"));
+      await agent.steer({
+        sessionId: "test-session",
+        prompt: [{ type: "text", text: "also handle X" }],
+        _meta: { steering: { messageId: "steer-1" } },
+      });
+      await expect(turn).resolves.toEqual(expect.objectContaining({ stopReason: "end_turn" }));
+
+      expect(landed).toEqual([
+        {
+          messageId: "steer-1",
+          text: "also handle X",
+          before: replays ? ["before the steer"] : ["before the steer", "after the steer"],
+        },
+      ]);
+      expect(agent.sessions["test-session"].messageIdToUuid.get("steer-1")).toBe(steeredUuid);
+    });
+  }
+
+  it("does not report a steer that the client took back", async () => {
+    const landed: { messageId?: string; text?: string; before: string[] }[] = [];
+    const agent = new ClaudeAcpAgent(landingClient(landed, []), { log: () => {}, error: () => {} });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    injectGeneratorSession(agent, (input) => {
+      async function* messageGenerator() {
+        const iter = input[Symbol.asyncIterator]();
+        const u1 = await iter.next();
+        yield userEcho(u1.value);
+        await released;
+        yield createResultMessage();
+        yield idleMessage();
+      }
+      return messageGenerator();
+    });
+    const query = agent.sessions["test-session"].query as any;
+    query.cancelAsyncMessage = vi.fn(async () => true);
+
+    const turn = agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "start" }],
+    });
+    await waitFor(() => !!agent.sessions["test-session"]?.activeTurn);
+    await agent.steer({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "also handle X" }],
+      _meta: { steering: { messageId: "steer-1" } },
+    });
+    await expect(
+      agent.cancelSteer({ sessionId: "test-session", messageId: "steer-1" }),
+    ).resolves.toEqual({ cancelled: true });
+    release();
+    await turn;
+
+    expect(landed).toEqual([]);
+  });
+
   it("injects (outcome 'injected') a priority:'now' message into the running turn without spawning a new turn", async () => {
     const agent = createMockAgent();
     const captured: any[] = [];
