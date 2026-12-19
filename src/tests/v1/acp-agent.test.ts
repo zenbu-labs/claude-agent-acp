@@ -28610,6 +28610,7 @@ describe("turn steering (_session/steering)", () => {
     it(`reports a steer with its messageId where Claude Code took it in, ${name}`, async () => {
       const landed: { messageId?: string; text?: string; before: string[] }[] = [];
       const timeline: string[] = [];
+      let steeredUuid: string | undefined;
       const agent = new ClaudeAcpAgent(landingClient(landed, timeline), {
         log: () => {},
         error: () => {},
@@ -28621,6 +28622,7 @@ describe("turn steering (_session/steering)", () => {
           yield userEcho(u1.value);
           yield createAssistantText("before the steer");
           const steered = await iter.next();
+          steeredUuid = steered.value.uuid;
           if (replays) yield userEcho(steered.value);
           yield createAssistantText("after the steer");
           yield {
@@ -28651,6 +28653,7 @@ describe("turn steering (_session/steering)", () => {
           before: replays ? ["before the steer"] : ["before the steer", "after the steer"],
         },
       ]);
+      expect(agent.sessions["test-session"].messageIdToUuid.get("steer-1")).toBe(steeredUuid);
     });
   }
 

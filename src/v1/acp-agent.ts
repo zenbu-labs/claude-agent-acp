@@ -4017,6 +4017,7 @@ export class ClaudeAcpAgent {
       const landing = session.steerLandings?.get(uuid);
       if (!landing) return;
       session.steerLandings?.delete(uuid);
+      session.messageIdToUuid.set(landing.messageId, uuid);
       for (const content of landing.prompt) {
         await sendUpdate({
           sessionId: params.sessionId,
