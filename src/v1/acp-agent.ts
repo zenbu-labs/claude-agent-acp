@@ -172,6 +172,7 @@ import {
 import { SessionBackgroundWork } from "./background-work.js";
 import {
   ASYNC_TASK_STOP_METHOD,
+  liveTaskOfToolCall,
   parseAsyncTaskStopRequest,
   type AsyncTaskStopRequest,
   type AsyncTaskStopResponse,
@@ -579,6 +580,14 @@ const TOOL_USE_WAIT_MS = 2_000;
 /** The number of settled subagents whose parent tool call a session keeps for
  *  a later resume (see `resumableSubagents`). */
 const MAX_RESUMABLE_SUBAGENTS = 256;
+
+/** Records `toolCallId` as the tool call that started the live task `taskId`,
+ *  for a task whose `task_started` did not name it. A later Bash result or
+ *  `task_progress` can name it. */
+function learnLiveTaskToolCall(session: Session, taskId: string, toolCallId: string): void {
+  const record = session.liveBackgroundTasks.get(taskId);
+  if (record && !record.parentToolUseId) record.parentToolUseId = toolCallId;
+}
 
 /** Removes a settled task from `liveBackgroundTasks`. A subagent keeps its
  *  parent tool call in `resumableSubagents` for a later resume. */
@@ -3812,6 +3821,7 @@ export class ClaudeAcpAgent {
   }
 
   async stopAsyncTask(params: AsyncTaskStopRequest): Promise<AsyncTaskStopResponse> {
+    if ("toolCallId" in params) return this.stopToolCallTask(params.sessionId, params.toolCallId);
     const session = this.sessions[params.sessionId];
     const asyncTasks = session?.asyncTaskRuntime;
     if (!session || !asyncTasks?.claimStop(params.asyncTaskId)) return { stopped: false };
@@ -3838,6 +3848,27 @@ export class ClaudeAcpAgent {
       asyncTasks.releaseStop(params.asyncTaskId);
       throw error;
     }
+  }
+
+  /**
+   * Stops the live task that the tool call `toolCallId` started. An async task
+   * the client can stop goes through {@link stopAsyncTask}, so the client gets
+   * its `stopped` state. Any other task, such as a `Monitor` task or a task of
+   * a client without `asyncTasks`, gets the SDK `stopTask` alone, and its end
+   * reaches the client as the task's usual notification.
+   */
+  private async stopToolCallTask(
+    sessionId: string,
+    toolCallId: string,
+  ): Promise<AsyncTaskStopResponse> {
+    const session = this.sessions[sessionId];
+    const taskId = session && liveTaskOfToolCall(session.liveBackgroundTasks, toolCallId);
+    if (!session || !taskId) return { stopped: false };
+    if (session.asyncTaskRuntime?.canStop(taskId)) {
+      return this.stopAsyncTask({ sessionId, asyncTaskId: taskId });
+    }
+    await session.query.stopTask(taskId);
+    return { stopped: true };
   }
 
   /** Lazily start the per-session consumer that drains the SDK query stream for
@@ -6073,6 +6104,9 @@ export class ClaudeAcpAgent {
                   );
                   break;
                 }
+                if (message.tool_use_id) {
+                  learnLiveTaskToolCall(session, message.task_id, message.tool_use_id);
+                }
                 await asyncTasks.taskProgress({
                   task_id: message.task_id,
                   description: message.description,
@@ -7807,7 +7841,14 @@ export class ClaudeAcpAgent {
                   return undefined;
                 },
               );
-              if (backgroundBashTask) await asyncTasks.taskBackgrounded(backgroundBashTask);
+              if (backgroundBashTask) {
+                learnLiveTaskToolCall(
+                  session,
+                  backgroundBashTask.taskId,
+                  backgroundBashTask.toolCallId,
+                );
+                await asyncTasks.taskBackgrounded(backgroundBashTask);
+              }
               // The result's output replaces what a foreground command's
               // terminal showed as the command ran, or follows it.
               streamedTerminals = await session.background.finishForeground(content, {

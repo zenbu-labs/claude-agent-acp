@@ -1208,6 +1208,19 @@ The adapter calls the SDK `stopTask`, publishes `stopped`, and returns `{ "stopp
 It also adds one `Task stopped by user: <name>.` line to the transcript.
 It returns `{ "stopped": false }` for an unknown, finished, or already stopping task.
 
+The request can name the task by the tool call that started it instead:
+
+```json
+{ "sessionId": "session-1", "toolCallId": "toolu_1" }
+```
+
+This form also stops a task that is not an async task, such as a `Monitor` task, and works without the `asyncTasks` capability.
+The adapter finds the live task whose `task_started` named the tool call.
+An async task that the client can stop is stopped as above.
+Any other task gets only the SDK `stopTask`, and its end reaches the client as the task's usual notification.
+It returns `{ "stopped": false }` when the tool call started no live task, and for a subagent: `session/cancel` of the subagent session stops it.
+A request with both `asyncTaskId` and `toolCallId` is invalid.
+
 ## Agent file-change report
 
 Standard ACP describes a change from one tool call. It has no complete file list for one prompt turn.

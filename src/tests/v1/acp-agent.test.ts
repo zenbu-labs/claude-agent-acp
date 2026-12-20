@@ -10923,6 +10923,180 @@ describe("subagent permission attribution (issue #851)", () => {
     });
   });
 
+  it("stops the task of a tool call, a Monitor task too, for a client without asyncTasks", async () => {
+    const updates: AcpSessionNotification[] = [];
+    const agent = new ClaudeAcpAgent(
+      {
+        sessionUpdate: async (notification: AcpSessionNotification) => updates.push(notification),
+      } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    await agent.initialize({ protocolVersion: 1, clientCapabilities: {} });
+    injectGeneratorSession(
+      agent,
+      makeGenerator([
+        {
+          ...taskStarted("mon-1", "toolu_monitor"),
+          task_type: "local_bash",
+          is_backgrounded: true,
+        },
+        {
+          ...taskStarted("workflow-1", "toolu_workflow"),
+          task_type: "local_workflow",
+          is_backgrounded: true,
+        },
+        {
+          ...taskStarted("agent-1", "toolu_agent"),
+          subagent_type: "Explore",
+          is_backgrounded: true,
+        },
+        successResult(),
+      ]),
+    );
+    const query = agent.sessions["test-session"].query as any;
+
+    await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+
+    await expect(
+      agent.stopAsyncTask({ sessionId: "test-session", toolCallId: "toolu_monitor" }),
+    ).resolves.toEqual({ stopped: true });
+    await expect(
+      agent.stopAsyncTask({ sessionId: "test-session", toolCallId: "toolu_workflow" }),
+    ).resolves.toEqual({ stopped: true });
+    await expect(
+      agent.stopAsyncTask({ sessionId: "test-session", toolCallId: "toolu_agent" }),
+    ).resolves.toEqual({ stopped: false });
+    await expect(
+      agent.stopAsyncTask({ sessionId: "test-session", toolCallId: "toolu_unknown" }),
+    ).resolves.toEqual({ stopped: false });
+    expect(query.stopTask.mock.calls).toEqual([["mon-1"], ["workflow-1"]]);
+    expect(query.interrupt).not.toHaveBeenCalled();
+    expect(updates.some(({ update }) => update.sessionUpdate.startsWith("async_task_"))).toBe(
+      false,
+    );
+  });
+
+  for (const asyncTasks of [false, true]) {
+    it(`stops a Bash task named only by its tool result by its tool call (asyncTasks: ${asyncTasks})`, async () => {
+      const agent = new ClaudeAcpAgent({ sessionUpdate: async () => {} } as unknown as AcpClient, {
+        log: () => {},
+        error: () => {},
+      });
+      await agent.initialize({
+        protocolVersion: 1,
+        clientCapabilities: asyncTasks
+          ? { _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } }
+          : {},
+      });
+      injectGeneratorSession(
+        agent,
+        makeGenerator([
+          {
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: randomUUID(),
+            session_id: "test-session",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "bash-tool",
+                  name: "Bash",
+                  input: { command: "npm run dev", run_in_background: true },
+                },
+              ],
+              usage: SUBAGENT_TEST_USAGE,
+            },
+          },
+          {
+            type: "system",
+            subtype: "task_started",
+            task_id: "shell-1",
+            task_type: "local_bash",
+            description: "Dev server",
+            is_backgrounded: true,
+            uuid: randomUUID(),
+            session_id: "test-session",
+          },
+          {
+            type: "user",
+            parent_tool_use_id: null,
+            uuid: randomUUID(),
+            session_id: "test-session",
+            tool_use_result: { backgroundTaskId: "shell-1" },
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "bash-tool",
+                  content: "Command running in background with ID: shell-1.",
+                },
+              ],
+            },
+          },
+          successResult(),
+        ]),
+      );
+      const query = agent.sessions["test-session"].query as any;
+
+      await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+
+      await expect(
+        agent.stopAsyncTask({ sessionId: "test-session", toolCallId: "bash-tool" }),
+      ).resolves.toEqual({ stopped: true });
+      expect(query.stopTask.mock.calls).toEqual([["shell-1"]]);
+    });
+  }
+
+  it("stops an advertised async task named by its tool call as an async task", async () => {
+    const updates: AcpSessionNotification[] = [];
+    const agent = new ClaudeAcpAgent(
+      {
+        sessionUpdate: async (notification: AcpSessionNotification) => updates.push(notification),
+      } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    await agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: {
+        _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } },
+      },
+    });
+    injectGeneratorSession(
+      agent,
+      makeGenerator([
+        {
+          ...taskStarted("workflow-1", "toolu_workflow"),
+          task_type: "local_workflow",
+          is_backgrounded: true,
+        },
+        successResult(),
+      ]),
+    );
+    const query = agent.sessions["test-session"].query as any;
+
+    await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+
+    await expect(
+      agent.stopAsyncTask({ sessionId: "test-session", toolCallId: "toolu_workflow" }),
+    ).resolves.toEqual({ stopped: true });
+    await expect(
+      agent.stopAsyncTask({ sessionId: "test-session", asyncTaskId: "workflow-1" }),
+    ).resolves.toEqual({ stopped: false });
+    expect(query.stopTask.mock.calls).toEqual([["workflow-1"]]);
+    expect(updates.map(({ update }) => update)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sessionUpdate: "async_task_state_update",
+          asyncTaskId: "workflow-1",
+          state: "stopped",
+        }),
+      ]),
+    );
+  });
+
   it("takes the output path of a subagent's background Bash from its text in both orders", async () => {
     const updates: AcpSessionNotification[] = [];
     const agent = new ClaudeAcpAgent(
