@@ -172,6 +172,7 @@ import {
 import { SessionBackgroundWork } from "./background-work.js";
 import {
   ASYNC_TASK_STOP_METHOD,
+  liveTaskOfToolCall,
   parseAsyncTaskStopRequest,
   type AsyncTaskStopRequest,
   type AsyncTaskStopResponse,
@@ -3812,6 +3813,7 @@ export class ClaudeAcpAgent {
   }
 
   async stopAsyncTask(params: AsyncTaskStopRequest): Promise<AsyncTaskStopResponse> {
+    if ("toolCallId" in params) return this.stopToolCallTask(params.sessionId, params.toolCallId);
     const session = this.sessions[params.sessionId];
     const asyncTasks = session?.asyncTaskRuntime;
     if (!session || !asyncTasks?.claimStop(params.asyncTaskId)) return { stopped: false };
@@ -3838,6 +3840,27 @@ export class ClaudeAcpAgent {
       asyncTasks.releaseStop(params.asyncTaskId);
       throw error;
     }
+  }
+
+  /**
+   * Stops the live task that the tool call `toolCallId` started. An async task
+   * the client can stop goes through {@link stopAsyncTask}, so the client gets
+   * its `stopped` state. Any other task, such as a `Monitor` task or a task of
+   * a client without `asyncTasks`, gets the SDK `stopTask` alone, and its end
+   * reaches the client as the task's usual notification.
+   */
+  private async stopToolCallTask(
+    sessionId: string,
+    toolCallId: string,
+  ): Promise<AsyncTaskStopResponse> {
+    const session = this.sessions[sessionId];
+    const taskId = session && liveTaskOfToolCall(session.liveBackgroundTasks, toolCallId);
+    if (!session || !taskId) return { stopped: false };
+    if (session.asyncTaskRuntime?.canStop(taskId)) {
+      return this.stopAsyncTask({ sessionId, asyncTaskId: taskId });
+    }
+    await session.query.stopTask(taskId);
+    return { stopped: true };
   }
 
   /** Lazily start the per-session consumer that drains the SDK query stream for

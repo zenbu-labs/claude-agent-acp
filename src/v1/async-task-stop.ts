@@ -4,10 +4,13 @@ import type { AsyncTaskRuntime } from "../async-tasks.js";
 /** Stops one Claude background task without cancelling the parent prompt turn. */
 export const ASYNC_TASK_STOP_METHOD = "_session/async_task/stop";
 
-export type AsyncTaskStopRequest = {
-  sessionId: string;
-  asyncTaskId: string;
-};
+/**
+ * Names the task to stop by its async task id, or by the tool call that
+ * started it. The tool call form also reaches tasks that are not async tasks,
+ * such as a `Monitor` task, and works without the `asyncTasks` capability.
+ */
+export type AsyncTaskStopRequest =
+  { sessionId: string; asyncTaskId: string } | { sessionId: string; toolCallId: string };
 
 export type AsyncTaskStopResponse = {
   stopped: boolean;
@@ -20,19 +23,47 @@ export function parseAsyncTaskStopRequest(value: unknown): AsyncTaskStopRequest 
   const params = value as Record<string, unknown>;
   const sessionId = typeof params.sessionId === "string" ? params.sessionId.trim() : "";
   const asyncTaskId = typeof params.asyncTaskId === "string" ? params.asyncTaskId.trim() : "";
+  const toolCallId = typeof params.toolCallId === "string" ? params.toolCallId.trim() : "";
   if (!sessionId) {
     throw RequestError.invalidParams(
       undefined,
       "async task stop params require a non-empty sessionId",
     );
   }
+  if (asyncTaskId && toolCallId) {
+    throw RequestError.invalidParams(
+      undefined,
+      "async task stop params take either asyncTaskId or toolCallId, not both",
+    );
+  }
+  if (toolCallId) return { sessionId, toolCallId };
   if (!asyncTaskId) {
     throw RequestError.invalidParams(
       undefined,
-      "async task stop params require a non-empty asyncTaskId",
+      "async task stop params require a non-empty asyncTaskId or toolCallId",
     );
   }
   return { sessionId, asyncTaskId };
+}
+
+/**
+ * The live task that the tool call `toolCallId` started, other than a
+ * subagent (`session/cancel` of its session stops a subagent). Undefined when
+ * the task ended or the tool call started none.
+ */
+export function liveTaskOfToolCall(
+  liveBackgroundTasks: ReadonlyMap<
+    string,
+    { parentToolUseId?: string; isSubagent: boolean; endedPerLevel?: unknown }
+  >,
+  toolCallId: string,
+): string | undefined {
+  for (const [taskId, task] of liveBackgroundTasks) {
+    if (task.parentToolUseId === toolCallId && !task.isSubagent && !task.endedPerLevel) {
+      return taskId;
+    }
+  }
+  return undefined;
 }
 
 /** The part of a queued prompt turn that the stop of an autonomous turn reads. */
