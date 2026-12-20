@@ -581,6 +581,14 @@ const TOOL_USE_WAIT_MS = 2_000;
  *  a later resume (see `resumableSubagents`). */
 const MAX_RESUMABLE_SUBAGENTS = 256;
 
+/** Records `toolCallId` as the tool call that started the live task `taskId`,
+ *  for a task whose `task_started` did not name it. A later Bash result or
+ *  `task_progress` can name it. */
+function learnLiveTaskToolCall(session: Session, taskId: string, toolCallId: string): void {
+  const record = session.liveBackgroundTasks.get(taskId);
+  if (record && !record.parentToolUseId) record.parentToolUseId = toolCallId;
+}
+
 /** Removes a settled task from `liveBackgroundTasks`. A subagent keeps its
  *  parent tool call in `resumableSubagents` for a later resume. */
 function settleLiveBackgroundTask(session: Session, taskId: string): void {
@@ -6096,6 +6104,9 @@ export class ClaudeAcpAgent {
                   );
                   break;
                 }
+                if (message.tool_use_id) {
+                  learnLiveTaskToolCall(session, message.task_id, message.tool_use_id);
+                }
                 await asyncTasks.taskProgress({
                   task_id: message.task_id,
                   description: message.description,
@@ -7830,7 +7841,14 @@ export class ClaudeAcpAgent {
                   return undefined;
                 },
               );
-              if (backgroundBashTask) await asyncTasks.taskBackgrounded(backgroundBashTask);
+              if (backgroundBashTask) {
+                learnLiveTaskToolCall(
+                  session,
+                  backgroundBashTask.taskId,
+                  backgroundBashTask.toolCallId,
+                );
+                await asyncTasks.taskBackgrounded(backgroundBashTask);
+              }
               // The result's output replaces what a foreground command's
               // terminal showed as the command ran, or follows it.
               streamedTerminals = await session.background.finishForeground(content, {

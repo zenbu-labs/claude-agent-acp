@@ -10976,6 +10976,80 @@ describe("subagent permission attribution (issue #851)", () => {
     );
   });
 
+  for (const asyncTasks of [false, true]) {
+    it(`stops a Bash task named only by its tool result by its tool call (asyncTasks: ${asyncTasks})`, async () => {
+      const agent = new ClaudeAcpAgent({ sessionUpdate: async () => {} } as unknown as AcpClient, {
+        log: () => {},
+        error: () => {},
+      });
+      await agent.initialize({
+        protocolVersion: 1,
+        clientCapabilities: asyncTasks
+          ? { _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } } }
+          : {},
+      });
+      injectGeneratorSession(
+        agent,
+        makeGenerator([
+          {
+            type: "assistant",
+            parent_tool_use_id: null,
+            uuid: randomUUID(),
+            session_id: "test-session",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "bash-tool",
+                  name: "Bash",
+                  input: { command: "npm run dev", run_in_background: true },
+                },
+              ],
+              usage: SUBAGENT_TEST_USAGE,
+            },
+          },
+          {
+            type: "system",
+            subtype: "task_started",
+            task_id: "shell-1",
+            task_type: "local_bash",
+            description: "Dev server",
+            is_backgrounded: true,
+            uuid: randomUUID(),
+            session_id: "test-session",
+          },
+          {
+            type: "user",
+            parent_tool_use_id: null,
+            uuid: randomUUID(),
+            session_id: "test-session",
+            tool_use_result: { backgroundTaskId: "shell-1" },
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "bash-tool",
+                  content: "Command running in background with ID: shell-1.",
+                },
+              ],
+            },
+          },
+          successResult(),
+        ]),
+      );
+      const query = agent.sessions["test-session"].query as any;
+
+      await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+
+      await expect(
+        agent.stopAsyncTask({ sessionId: "test-session", toolCallId: "bash-tool" }),
+      ).resolves.toEqual({ stopped: true });
+      expect(query.stopTask.mock.calls).toEqual([["shell-1"]]);
+    });
+  }
+
   it("stops an advertised async task named by its tool call as an async task", async () => {
     const updates: AcpSessionNotification[] = [];
     const agent = new ClaudeAcpAgent(
