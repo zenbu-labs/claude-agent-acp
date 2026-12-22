@@ -395,6 +395,13 @@ import {
 import { ChangedMetaClient, ClientConnection } from "./client-connection.js";
 import { V1SessionReads, type DetachedReplay } from "./session-read.js";
 import { ToolCallFieldTracker } from "../tool-calls/field-tracker.js";
+import {
+  clientTakesToolCallStarts,
+  TOOL_CALL_START,
+  ToolCallStarts,
+  toolCallStarted,
+  toolCallStartHook,
+} from "../tool-calls/starts.js";
 import { RetractedToolCalls } from "../tool-calls/retracted.js";
 import { ClientCapabilities as ToolCallClientCapabilities } from "../tool-calls/client-capabilities.js";
 import {
@@ -1317,6 +1324,9 @@ export type Session = {
    *  `tool_call_update` resends only the fields that changed. Created lazily
    *  by {@link toolCallFieldsOf}. */
   toolCallFields?: ToolCallFieldTracker;
+  // fixme: placeholder copy
+  /** The starts of the open tool calls, for a client that takes them. */
+  toolCallStarts?: ToolCallStarts;
   /** The tool uses of the assistant messages, to end the tool calls of a
    *  message that Claude Code takes back. Created lazily by
    *  {@link retractedToolCallsOf}. */
@@ -4129,7 +4139,19 @@ export class ClaudeAcpAgent {
           session.titles.onAssistantText(update.content);
         }
       }
+      const routed = routedNotification.update;
+      if (
+        routed.sessionUpdate === "tool_call" &&
+        routed.status === "pending" &&
+        session.toolUseCache[routed.toolCallId]?.type === "tool_use" &&
+        clientTakesToolCallStarts(this.clientCapabilities)
+      ) {
+        routed._meta = { ...routed._meta, [TOOL_CALL_START]: true };
+      }
       await this.client.sessionUpdate(routedNotification);
+      if (toolCallId && update.sessionUpdate === "tool_call") {
+        await this.toolCallSent(params.sessionId, session, toolCallId);
+      }
       if (
         toolCallId &&
         update.sessionUpdate === "tool_call_update" &&
@@ -4137,6 +4159,7 @@ export class ClaudeAcpAgent {
       ) {
         session.eagerToolCallSessions?.delete(toolCallId);
         session.dispatchedToolCalls?.delete(toolCallId);
+        session.toolCallStarts?.ended(toolCallId);
       }
     };
     // toAcpNotifications registers deferred tool hooks that publish through
@@ -10011,6 +10034,9 @@ export class ClaudeAcpAgent {
       { cwd: session.cwd, previewContent },
     );
     if (parentToolUseId) stampParentToolUseId(update, parentToolUseId);
+    if (session.toolCallStarts?.cameEarly(toolCallId)) {
+      update._meta = { ...update._meta, [TOOL_CALL_START]: true };
+    }
     toolCallFieldsOf(session).apply(update);
     pinPreview();
     try {
@@ -10026,6 +10052,38 @@ export class ClaudeAcpAgent {
       session.toolCallParents?.delete(toolCallId);
       throw error;
     }
+    await this.toolCallSent(sessionId, session, toolCallId);
+  }
+
+  // fixme: placeholder copy
+  /** Tells the client that Claude Code started a tool call it was sent. */
+  private async reportToolCallStart(
+    sessionId: string,
+    session: Session,
+    toolCallId: string,
+    toolName: string,
+  ): Promise<void> {
+    const update = toolCallStarted(toolCallId, toolName);
+    const parentToolUseId = session.toolCallParents?.get(toolCallId);
+    if (parentToolUseId) stampParentToolUseId(update, parentToolUseId);
+    if (!toolCallFieldsOf(session).apply(update)) return;
+    try {
+      await session.nativeSubagentDeliver?.({ sessionId, update });
+    } catch (error) {
+      this.logger.error(`Failed to report the start of the tool call ${toolCallId}:`, error);
+    }
+  }
+
+  // fixme: placeholder copy
+  /** Records a tool call that the client was just sent, and reports its start if that came first. */
+  private async toolCallSent(
+    sessionId: string,
+    session: Session,
+    toolCallId: string,
+  ): Promise<void> {
+    if (!clientTakesToolCallStarts(this.clientCapabilities)) return;
+    const toolName = (session.toolCallStarts ??= new ToolCallStarts()).sent(toolCallId);
+    if (toolName) await this.reportToolCallStart(sessionId, session, toolCallId, toolName);
   }
 
   /**
@@ -11399,6 +11457,16 @@ export class ClaudeAcpAgent {
       definesAgent: (name) =>
         this.sessions[sessionId]?.agents.some((agent) => agent.name === name) === true,
     });
+    const toolCallStart = clientTakesToolCallStarts(this.clientCapabilities)
+      ? toolCallStartHook(async (toolCallId, toolName) => {
+          const session = this.sessions[sessionId];
+          if (!session) return;
+          const starts = (session.toolCallStarts ??= new ToolCallStarts());
+          if (starts.started(toolCallId, toolName)) {
+            await this.reportToolCallStart(sessionId, session, toolCallId, toolName);
+          }
+        })
+      : undefined;
     const suggestionForms = {
       meta: this.toolCallCapabilities.air.client,
       update: clientTakesPromptSuggestions(this.clientCapabilities?.session),
@@ -11497,10 +11565,15 @@ export class ClaudeAcpAgent {
                 ...(subagentConfigHook ? [{ hooks: [subagentConfigHook] }] : []),
                 ...(mcpToolUse ? [mcpToolUse.PostToolUseFailure] : []),
               ],
+            }
+          : {}),
+        ...(subagentConfigHook || mcpToolUse || toolCallStart
+          ? {
               PreToolUse: [
                 ...(userProvidedOptions?.hooks?.PreToolUse || []),
                 ...(subagentConfigHook ? [{ hooks: [subagentConfigHook] }] : []),
                 ...(mcpToolUse ? [mcpToolUse.PreToolUse] : []),
+                ...(toolCallStart ? [toolCallStart] : []),
               ],
             }
           : {}),

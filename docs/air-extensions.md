@@ -283,6 +283,10 @@ An AIR client that declares `terminal_output_delta` gets appends instead of `ter
   A command that ends without a result (a cancel stopped its subagent, say) gets the exit on the report that closes its tool call, with no exit code (`null`; AIR gets `1`).
 - A client that declares neither `terminal_output` nor `terminal_output_delta` gets no terminal.
   The command output is a `console` code block in `content`.
+- A v1 client that declares `clientCapabilities._meta.tool_call_start: true` gets a `tool_call_update` with status `in_progress` when Claude Code starts a tool call.
+  Until then the call is `pending`, for example while it waits for an earlier call of the same response.
+  The start comes before any permission request of the call, so a call that the user rejects has one too.
+  A `tool_call` whose start will be reported has `_meta.tool_call_start: true`. A server tool, such as the advisor, has no start report.
 - A client that declares `clientCapabilities._meta["terminal-auth"]: true` gets `_meta["terminal-auth"] = {command, args, label}` on the terminal login methods.
 - The upstream `_meta.claudeCode.*` keys stay as they are.
   Examples are `claudeCode.toolName`, `claudeCode.parentToolUseId`, `claudeCode.toolResponse`, `claudeCode.nonExecutionKind`, and `claudeCode.options` on `session/new`.
