@@ -45,6 +45,12 @@ export class ToolCallStarts {
     return toolName;
   }
 
+  // fixme: placeholder copy
+  /** Whether the tool call started before the client was sent it. */
+  cameEarly(toolCallId: string): boolean {
+    return this.early.has(toolCallId);
+  }
+
   ended(toolCallId: string): void {
     this.open.delete(toolCallId);
   }
@@ -71,7 +77,9 @@ export function toolCallStarted(toolCallId: string, toolName: string) {
 /**
  * The PreToolUse hook that reports each tool use to `started`. Claude Code
  * runs it when the tool's turn comes, so a tool use that waits for an earlier
- * one is not reported yet. The hook makes no decision.
+ * one is not reported yet. It runs before Claude Code asks for permission, so
+ * a tool use that the user then rejects is reported too. The hook makes no
+ * decision.
  */
 export function toolCallStartHook(
   started: (toolCallId: string, toolName: string) => Promise<void>,

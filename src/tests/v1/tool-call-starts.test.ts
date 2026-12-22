@@ -119,7 +119,7 @@ describe("tool call starts", () => {
       yield result();
     });
     expect(reported).toEqual([
-      "toolu_bash:pending",
+      "toolu_bash:pending+start",
       "toolu_bash:in_progress",
       "toolu_bash:completed",
     ]);
@@ -169,5 +169,19 @@ describe("tool call starts", () => {
       "agent_1/toolu_read:in_progress",
       "agent_1/toolu_read:completed",
     ]);
+  });
+
+  it("marks no hidden SendMessage call that is first sent when it ends", async () => {
+    const message = { id: "toolu_send", name: "SendMessage", input: { to: "gone", message: "Hi" } };
+    const reported = await statuses(
+      async function* (ctx) {
+        yield* assistantTurn("msg_1", [{ type: "tool_use", ...message }]);
+        await ctx.preToolUse(message.id, message.name, message.input);
+        yield toolResult(message.id, "No agent named gone", { isError: true });
+        yield result();
+      },
+      { ...takesStarts, subagents: {} },
+    );
+    expect(reported).toEqual(["toolu_send:failed"]);
   });
 });

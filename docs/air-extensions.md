@@ -285,6 +285,7 @@ An AIR client that declares `terminal_output_delta` gets appends instead of `ter
   The command output is a `console` code block in `content`.
 - A v1 client that declares `clientCapabilities._meta.tool_call_start: true` gets a `tool_call_update` with status `in_progress` when Claude Code starts a tool call.
   Until then the call is `pending`, for example while it waits for an earlier call of the same response.
+  The start comes before any permission request of the call, so a call that the user rejects has one too.
   A `tool_call` whose start will be reported has `_meta.tool_call_start: true`. A server tool, such as the advisor, has no start report.
 - A client that declares `clientCapabilities._meta["terminal-auth"]: true` gets `_meta["terminal-auth"] = {command, args, label}` on the terminal login methods.
 - The upstream `_meta.claudeCode.*` keys stay as they are.

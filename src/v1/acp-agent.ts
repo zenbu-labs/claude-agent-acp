@@ -4074,13 +4074,6 @@ export class ClaudeAcpAgent {
         update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update"
           ? update.toolCallId
           : undefined;
-      if (
-        update.sessionUpdate === "tool_call" &&
-        session.toolUseCache[update.toolCallId]?.type === "tool_use" &&
-        clientTakesToolCallStarts(this.clientCapabilities)
-      ) {
-        update._meta = { ...update._meta, [TOOL_CALL_START]: true };
-      }
       const eagerOwnerSessionId = toolCallId
         ? session.eagerToolCallSessions?.get(toolCallId)
         : undefined;
@@ -4111,8 +4104,6 @@ export class ClaudeAcpAgent {
         // later permission request believe that a suppressed call exists.
         if (toolCallId && isNativeSubagentControlUpdate(update)) {
           session.emittedToolCalls.delete(toolCallId);
-        } else if (toolCallId && update.sessionUpdate === "tool_call") {
-          await this.toolCallSent(params.sessionId, session, toolCallId);
         }
         return;
       }
@@ -4147,6 +4138,15 @@ export class ClaudeAcpAgent {
           session.emittedAssistantText = true;
           session.titles.onAssistantText(update.content);
         }
+      }
+      const routed = routedNotification.update;
+      if (
+        routed.sessionUpdate === "tool_call" &&
+        routed.status === "pending" &&
+        session.toolUseCache[routed.toolCallId]?.type === "tool_use" &&
+        clientTakesToolCallStarts(this.clientCapabilities)
+      ) {
+        routed._meta = { ...routed._meta, [TOOL_CALL_START]: true };
       }
       await this.client.sessionUpdate(routedNotification);
       if (toolCallId && update.sessionUpdate === "tool_call") {
@@ -10034,6 +10034,9 @@ export class ClaudeAcpAgent {
       { cwd: session.cwd, previewContent },
     );
     if (parentToolUseId) stampParentToolUseId(update, parentToolUseId);
+    if (session.toolCallStarts?.cameEarly(toolCallId)) {
+      update._meta = { ...update._meta, [TOOL_CALL_START]: true };
+    }
     toolCallFieldsOf(session).apply(update);
     pinPreview();
     try {
