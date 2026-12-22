@@ -5456,6 +5456,7 @@ export class ClaudeAcpAgent {
           };
           switch (frame.state) {
             case "started": {
+              await announceSteer(frame.command_uuid);
               // CLIs 2.1.307+ (capability lifecycle_wakeup_source_v1) mark a
               // command that a scheduler fire started. With no prompt of ours
               // open, it starts an autonomous turn: name the fire as its cause,
