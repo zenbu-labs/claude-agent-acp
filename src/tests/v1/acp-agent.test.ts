@@ -28831,6 +28831,53 @@ describe("turn steering (_session/steering)", () => {
     });
   }
 
+  it("reports a steer once when Claude Code starts it, before the late echo", async () => {
+    const landed: { messageId?: string; text?: string; before: string[] }[] = [];
+    const timeline: string[] = [];
+    const agent = new ClaudeAcpAgent(landingClient(landed, timeline), {
+      log: () => {},
+      error: () => {},
+    });
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    injectGeneratorSession(agent, (input) => {
+      async function* messageGenerator() {
+        const iter = input[Symbol.asyncIterator]();
+        const u1 = await iter.next();
+        yield userEcho(u1.value);
+        yield createAssistantText("before the steer");
+        const steered = await iter.next();
+        yield { ...createResultMessage(), user_message_uuids: [u1.value.uuid] };
+        yield lifecycleFrame(steered.value.uuid, "started");
+        await answered;
+        yield userEcho(steered.value);
+        yield createAssistantText("after the steer");
+        yield { ...createResultMessage(), user_message_uuids: [steered.value.uuid] };
+        yield idleMessage();
+      }
+      return messageGenerator();
+    });
+
+    const turn = agent.prompt({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "start" }],
+    });
+    await waitFor(() => timeline.includes("before the steer"));
+    await agent.steer({
+      sessionId: "test-session",
+      prompt: [{ type: "text", text: "also handle X" }],
+      _meta: { steering: { messageId: "steer-1" } },
+    });
+    await waitFor(() => landed.length > 0);
+    answer();
+    await expect(turn).resolves.toEqual(expect.objectContaining({ stopReason: "end_turn" }));
+
+    expect(timeline).toEqual(["before the steer", "after the steer"]);
+    expect(landed).toEqual([
+      { messageId: "steer-1", text: "also handle X", before: ["before the steer"] },
+    ]);
+  });
+
   it("does not report a steer that the client took back", async () => {
     const landed: { messageId?: string; text?: string; before: string[] }[] = [];
     const agent = new ClaudeAcpAgent(landingClient(landed, []), { log: () => {}, error: () => {} });
