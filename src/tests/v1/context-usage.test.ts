@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { ClaudeAcpAgent } from "../../v1/acp-agent.js";
+import { mockSessionState } from "./session-doubles.js";
 import { parseContextUsageRequest, readContextUsage } from "../../v1/context-usage.js";
 
 describe("parseContextUsageRequest", () => {
@@ -42,5 +44,20 @@ describe("readContextUsage", () => {
     await expect(
       readContextUsage(undefined, { sessionId: "s1", detail: "summary" }),
     ).rejects.toThrow(/s1 is not open/);
+  });
+
+  it("tells the client that the session has ended instead of asking its closed query", async () => {
+    const agent = new ClaudeAcpAgent({} as never, { log: () => {}, error: () => {} });
+    const getContextUsage = vi.fn();
+    agent.sessions["s1"] = mockSessionState(
+      { queryClosed: true, query: { getContextUsage } },
+      agent,
+      "s1",
+    ) as never;
+
+    await expect(agent.contextUsage({ sessionId: "s1", detail: "summary" })).rejects.toMatchObject({
+      message: expect.stringContaining("session has ended"),
+    });
+    expect(getContextUsage).not.toHaveBeenCalled();
   });
 });

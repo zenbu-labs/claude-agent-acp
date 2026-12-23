@@ -1237,7 +1237,8 @@ The adapter asks the session's own Claude Code process with the SDK `getContextU
 The answer therefore follows the settings, tools, model and auto-compact window of that session, and the request works during a turn.
 `detail` is `summary` (the default), which Claude Code answers locally, or `full`, which counts each category with the API.
 An auto-compact window that Claude Code chooses for the model can be missing until the process has answered its first prompt.
-A session that is not open is an invalid params error.
+A session that is not open is an invalid params error, and a session whose Claude Code process has ended is an internal error.
+ACP v2 does not have this request, like the task and goal requests.
 
 ## Agent file-change report
 

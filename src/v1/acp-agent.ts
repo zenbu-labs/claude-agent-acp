@@ -3839,7 +3839,11 @@ export class ClaudeAcpAgent {
 
   /** `_session/context_usage`, answered by the session's own Claude Code process. */
   async contextUsage(params: ContextUsageRequest): Promise<ContextUsageResponse> {
-    return readContextUsage(this.sessions[params.sessionId], params);
+    const session = this.sessions[params.sessionId];
+    if (session?.queryClosed) {
+      throw RequestError.internalError(undefined, SESSION_ENDED_MESSAGE);
+    }
+    return readContextUsage(session, params);
   }
 
   async stopAsyncTask(params: AsyncTaskStopRequest): Promise<AsyncTaskStopResponse> {
