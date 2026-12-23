@@ -1225,6 +1225,21 @@ Any other task gets only the SDK `stopTask`, and its end reaches the client as t
 It returns `{ "stopped": false }` when the tool call started no live task, and for a subagent: `session/cancel` of the subagent session stops it.
 A request with both `asyncTaskId` and `toolCallId` is invalid.
 
+## Context usage request
+
+The client sends `_session/context_usage` to read what the context of an open session holds:
+
+```json
+{ "sessionId": "session-1", "detail": "summary" }
+```
+
+The adapter asks the session's own Claude Code process with the SDK `getContextUsage` and returns `{ "usage": … }` with the SDK response.
+The answer therefore follows the settings, tools, model and auto-compact window of that session, and the request works during a turn.
+`detail` is `summary` (the default), which Claude Code answers locally, or `full`, which counts each category with the API.
+An auto-compact window that Claude Code chooses for the model can be missing until the process has answered its first prompt.
+A session that is not open is an invalid params error, and a session whose Claude Code process has ended is an internal error.
+ACP v2 does not have this request, like the task and goal requests.
+
 ## Agent file-change report
 
 Standard ACP describes a change from one tool call. It has no complete file list for one prompt turn.
