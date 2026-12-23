@@ -181,6 +181,13 @@ import {
   waitingPrompts,
 } from "./async-task-stop.js";
 import {
+  CONTEXT_USAGE_METHOD,
+  parseContextUsageRequest,
+  readContextUsage,
+  type ContextUsageRequest,
+  type ContextUsageResponse,
+} from "./context-usage.js";
+import {
   CycleSteers,
   STEER_CANCEL_METHOD,
   STEER_METHOD,
@@ -3828,6 +3835,11 @@ export class ClaudeAcpAgent {
       else await session.settleWithdrawnSteer?.(turn);
     }
     return { cancelled: true };
+  }
+
+  /** `_session/context_usage`, answered by the session's own Claude Code process. */
+  async contextUsage(params: ContextUsageRequest): Promise<ContextUsageResponse> {
+    return readContextUsage(this.sessions[params.sessionId], params);
   }
 
   async stopAsyncTask(params: AsyncTaskStopRequest): Promise<AsyncTaskStopResponse> {
@@ -12795,6 +12807,11 @@ export function v1AgentApp(
       ASYNC_TASK_STOP_METHOD,
       { parse: parseAsyncTaskStopRequest },
       (ctx) => agent.stopAsyncTask(ctx.params),
+    )
+    .onRequest<ContextUsageRequest, ContextUsageResponse>(
+      CONTEXT_USAGE_METHOD,
+      { parse: parseContextUsageRequest },
+      (ctx) => agent.contextUsage(ctx.params),
     )
     .onRequest<GoalRequest, GoalControlResponse>(
       GOAL_CONTROL_METHOD,
