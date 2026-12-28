@@ -1838,6 +1838,37 @@ describe("NativeSubagentRuntime in the RFD form", () => {
     expect(published).toEqual([]);
   });
 
+  it("shows a call that stays a tool call with the input that streamed in after its first report", async () => {
+    const { runtime } = await runningWorker();
+    const inputs = {
+      "send-2": [
+        "SendMessage",
+        { to: "another session", summary: "Hello", message: "Hello there" },
+      ],
+      "launch-2": ["Agent", { description: "Look around", prompt: "Look around the repo" }],
+    } as const;
+    for (const [toolCallId, [toolName, rawInput]] of Object.entries(inputs)) {
+      const report = (update: Record<string, unknown>) =>
+        runtime.route(
+          {
+            sessionId: "root",
+            update: { toolCallId, _meta: { claudeCode: { toolName } }, ...update },
+          } as unknown as AcpSessionNotification,
+          async () => {},
+        );
+      await expect(
+        report({ sessionUpdate: "tool_call", title: toolName, status: "pending", rawInput: {} }),
+      ).resolves.toBeNull();
+      await expect(report({ sessionUpdate: "tool_call_update", rawInput })).resolves.toBeNull();
+      await expect(
+        report({ sessionUpdate: "tool_call_update", status: "failed" }),
+      ).resolves.toMatchObject({
+        sessionId: "root",
+        update: { sessionUpdate: "tool_call", toolCallId, status: "failed", rawInput },
+      });
+    }
+  });
+
   it("ignores a SendMessage result that arrives after the run it started ended", async () => {
     const { runtime, published } = await runningWorker();
     await runtime.finishTask("worker-1", "completed", async () => {}, "launch-1");

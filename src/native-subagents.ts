@@ -632,8 +632,11 @@ export class NativeSubagentRuntime {
 
     if (this.enabled && isControl) {
       const toolCallId = update.toolCallId;
+      const initial = this.controlByToolUse.get(toolCallId);
       if (update.sessionUpdate === "tool_call") {
         this.controlByToolUse.set(toolCallId, notification);
+      } else if (initial && !isFinalToolCallStatus(update.status)) {
+        this.controlByToolUse.set(toolCallId, hiddenCallReport(initial, notification));
       }
       const identity = subagentIdentity(update.rawInput);
       if (identity) {
@@ -1744,7 +1747,10 @@ export class NativeSubagentRuntime {
       this.handbacks.set(update.toolCallId, handback);
     }
     handback.message = handbackMessage(update.rawInput) ?? handback.message;
-    if (!isFinalToolCallStatus(update.status)) return null;
+    if (!isFinalToolCallStatus(update.status)) {
+      handback.initial = hiddenCallReport(handback.initial, notification);
+      return null;
+    }
     this.handbacks.delete(update.toolCallId);
     if (update.status === "completed" && handback.message) {
       await this.publishHandback(
@@ -1790,7 +1796,10 @@ export class NativeSubagentRuntime {
       sendMessage = { initial: notification, sender: notification.sessionId, delivered: false };
       this.hiddenSendMessages.set(toolCallId, sendMessage);
     }
-    if (!isFinalToolCallStatus(update.status)) return null;
+    if (!isFinalToolCallStatus(update.status)) {
+      sendMessage.initial = hiddenCallReport(sendMessage.initial, notification);
+      return null;
+    }
     this.hiddenSendMessages.delete(toolCallId);
     if (sendMessage.delivered) return null;
     return unexposedControlFallback(sendMessage.initial, notification, sendMessage.sender);
@@ -2562,6 +2571,32 @@ function isFailedToolCallUpdate(update: AcpSessionNotification["update"]): boole
     (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
     update.status === "failed"
   );
+}
+
+/**
+ * The first report of a tool call that the client is not shown, with a later
+ * `update` of it merged in. The first report goes out while the input still
+ * streams, so only a later update carries the complete `rawInput`.
+ */
+function hiddenCallReport(
+  initial: AcpSessionNotification,
+  { update }: AcpSessionNotification,
+): AcpSessionNotification {
+  if (initial.update.sessionUpdate !== "tool_call" || update.sessionUpdate !== "tool_call_update") {
+    return initial;
+  }
+  const changed = Object.fromEntries(
+    Object.entries(update).filter(([, value]) => value !== undefined && value !== null),
+  );
+  return {
+    ...initial,
+    update: {
+      ...initial.update,
+      ...changed,
+      sessionUpdate: "tool_call",
+      _meta: { ...initial.update._meta, ...update._meta },
+    } as AcpSessionNotification["update"],
+  };
 }
 
 /**
