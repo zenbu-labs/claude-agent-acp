@@ -1225,6 +1225,22 @@ Any other task gets only the SDK `stopTask`, and its end reaches the client as t
 It returns `{ "stopped": false }` when the tool call started no live task, and for a subagent: `session/cancel` of the subagent session stops it.
 A request with both `asyncTaskId` and `toolCallId` is invalid.
 
+### Background request
+
+The adapter announces `_meta.asyncTasks.background: true` in the `initialize` response.
+The client sends `_session/async_task/background` to stop waiting on a running command:
+
+```json
+{ "sessionId": "session-1", "toolCallId": "toolu_1" }
+```
+
+The adapter calls the SDK `backgroundTasks` for that tool call and returns `{ "backgrounded": true }`.
+Claude Code then ends the tool call with a result that tells the model where the command went, and the turn continues.
+The command runs on as an async task.
+It returns `{ "backgrounded": false }` when the tool call waits on nothing, for example because the command ended.
+The request takes the root session id. It returns `{ "backgrounded": false }` for the id of a native subagent session.
+It fails when Claude Code refuses, for example when `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` is set.
+
 ## Context usage request
 
 The client sends `_session/context_usage` to read what the context of an open session holds:

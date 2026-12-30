@@ -181,6 +181,14 @@ import {
   waitingPrompts,
 } from "./async-task-stop.js";
 import {
+  ASYNC_TASK_BACKGROUND_CAPABILITY,
+  ASYNC_TASK_BACKGROUND_METHOD,
+  backgroundToolCall,
+  parseAsyncTaskBackgroundRequest,
+  type AsyncTaskBackgroundRequest,
+  type AsyncTaskBackgroundResponse,
+} from "./async-task-background.js";
+import {
   CONTEXT_USAGE_METHOD,
   parseContextUsageRequest,
   readContextUsage,
@@ -2179,6 +2187,7 @@ export class ClaudeAcpAgent {
           supported: true,
           cancel: true,
         },
+        asyncTasks: ASYNC_TASK_BACKGROUND_CAPABILITY,
       },
     };
   }
@@ -12811,6 +12820,11 @@ export function v1AgentApp(
       ASYNC_TASK_STOP_METHOD,
       { parse: parseAsyncTaskStopRequest },
       (ctx) => agent.stopAsyncTask(ctx.params),
+    )
+    .onRequest<AsyncTaskBackgroundRequest, AsyncTaskBackgroundResponse>(
+      ASYNC_TASK_BACKGROUND_METHOD,
+      { parse: parseAsyncTaskBackgroundRequest },
+      (ctx) => backgroundToolCall(agent.sessions[ctx.params.sessionId], ctx.params.toolCallId),
     )
     .onRequest<ContextUsageRequest, ContextUsageResponse>(
       CONTEXT_USAGE_METHOD,

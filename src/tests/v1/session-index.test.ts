@@ -320,6 +320,7 @@ describe("sessionIndex negotiation", () => {
     expect(nonAir._meta).toEqual({
       sessionRead: { supported: true },
       steering: { supported: true, cancel: true },
+      asyncTasks: { background: true },
     });
   });
 
