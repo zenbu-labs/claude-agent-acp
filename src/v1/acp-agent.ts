@@ -278,10 +278,10 @@ import {
   cutAtRewindPoint,
   loadRewindableHistory,
   parseSessionRewindRequest,
-  prepareLiveCut,
   prepareRewoundResume,
   rewindSession,
   SESSION_REWIND_METHOD,
+  stageLiveCut,
   type SessionRewindRequest,
   type SessionRewindResponse,
 } from "../session-rewind.js";
@@ -3858,11 +3858,19 @@ export class ClaudeAcpAgent {
 
   /** `_session/retract` (see `session-retract.ts`). */
   async retractMessage(params: SessionRetractRequest): Promise<SessionRetractResponse> {
-    const reply = await retractMessage(this.sessions[params.sessionId], params, () =>
-      prepareLiveCut(params, this.logger),
-    );
-    // The client drops the message, which the anchor of the next cursor may name.
-    if (reply.retracted) this.lastEntities.rewind(params.sessionId, params.cursorId);
+    const session = this.sessions[params.sessionId];
+    let keptTip: string | undefined;
+    const reply = await retractMessage(session, params, async () => {
+      const staged = await stageLiveCut(params, this.logger);
+      keptTip = staged.resumeSessionAt;
+      return staged;
+    });
+    if (reply.retracted) {
+      // The client drops the message, which the anchor of the next cursor may name.
+      this.lastEntities.rewind(params.sessionId, params.cursorId);
+      // A local command stores no entry, so its end cursor would name the dropped turn.
+      session.lastEntryUuid = keptTip;
+    }
     return reply;
   }
 

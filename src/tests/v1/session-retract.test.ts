@@ -2,13 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { parseSessionRetractRequest, retractMessage } from "../../v1/session-retract.js";
 
 const params = { sessionId: "s", cursorId: "before:u1" };
-const noRecord = async () => async () => {};
+const stage = async () => ({ undo: async () => {} });
 
 describe("retractMessage", () => {
   it("drops the message in the running process, only when it is the newest one", async () => {
     const request = vi.fn(async () => ({ response: { rewound: true } }));
 
-    await expect(retractMessage({ query: { request } }, params, noRecord)).resolves.toEqual({
+    await expect(retractMessage({ query: { request } }, params, stage)).resolves.toEqual({
       retracted: true,
     });
     expect(request).toHaveBeenCalledWith({
@@ -19,11 +19,11 @@ describe("retractMessage", () => {
     });
   });
 
-  it("records the cut for the stored history only after Claude Code made it", async () => {
+  it("records the cut before Claude Code makes it, and undoes the record when it refuses", async () => {
     const calls: string[] = [];
-    const prepare = async () => {
-      calls.push("prepare");
-      return async () => void calls.push("record");
+    const recording = async () => {
+      calls.push("record");
+      return { undo: async () => void calls.push("undo") };
     };
     const answering = (rewound: boolean) => ({
       query: {
@@ -34,17 +34,43 @@ describe("retractMessage", () => {
       },
     });
 
-    await retractMessage(answering(true), params, prepare);
-    expect(calls).toEqual(["prepare", "cut", "record"]);
+    await retractMessage(answering(true), params, recording);
+    expect(calls).toEqual(["record", "cut"]);
     calls.length = 0;
-    await retractMessage(answering(false), params, prepare);
-    expect(calls).toEqual(["prepare", "cut"]);
+    await retractMessage(answering(false), params, recording);
+    expect(calls).toEqual(["record", "cut", "undo"]);
+  });
+
+  it("does not ask Claude Code for a cut that cannot be recorded", async () => {
+    const request = vi.fn();
+    const failing = async () => {
+      throw new Error("disk full");
+    };
+
+    await expect(retractMessage({ query: { request } }, params, failing)).resolves.toEqual({
+      retracted: false,
+      reason: "disk full",
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("fails when Claude Code refuses and the record cannot be undone", async () => {
+    const request = async () => ({ response: { rewound: false, reason: "running" } });
+    const stuck = async () => ({
+      undo: async () => {
+        throw new Error("disk full");
+      },
+    });
+
+    await expect(retractMessage({ query: { request } }, params, stuck)).rejects.toMatchObject({
+      code: -32603,
+    });
   });
 
   it("passes on why Claude Code refused", async () => {
     const request = async () => ({ response: { rewound: false, reason: "unseen_later_turn" } });
 
-    await expect(retractMessage({ query: { request } }, params, noRecord)).resolves.toEqual({
+    await expect(retractMessage({ query: { request } }, params, stage)).resolves.toEqual({
       retracted: false,
       reason: "unseen_later_turn",
     });
@@ -55,7 +81,7 @@ describe("retractMessage", () => {
       throw new Error("unknown subtype");
     };
 
-    await expect(retractMessage({ query: { request } }, params, noRecord)).resolves.toEqual({
+    await expect(retractMessage({ query: { request } }, params, stage)).resolves.toEqual({
       retracted: false,
       reason: "unknown subtype",
     });
@@ -65,9 +91,9 @@ describe("retractMessage", () => {
     const request = vi.fn();
 
     await expect(
-      retractMessage({ queryClosed: true, query: { request } }, params, noRecord),
+      retractMessage({ queryClosed: true, query: { request } }, params, stage),
     ).resolves.toEqual({ retracted: false, reason: "session_ended" });
-    await expect(retractMessage({ query: {} }, params, noRecord)).resolves.toEqual({
+    await expect(retractMessage({ query: {} }, params, stage)).resolves.toEqual({
       retracted: false,
       reason: "unsupported",
     });
@@ -75,11 +101,11 @@ describe("retractMessage", () => {
   });
 
   it("rejects an unknown session and an id that is no cursor", async () => {
-    await expect(retractMessage(undefined, params, noRecord)).rejects.toMatchObject({
+    await expect(retractMessage(undefined, params, stage)).rejects.toMatchObject({
       code: -32002,
     });
     await expect(
-      retractMessage({ query: {} }, { sessionId: "s", cursorId: "u1" }, noRecord),
+      retractMessage({ query: {} }, { sessionId: "s", cursorId: "u1" }, stage),
     ).rejects.toMatchObject({ code: -32602 });
   });
 });

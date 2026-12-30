@@ -251,26 +251,26 @@ export async function rewindSession(
 }
 
 /**
- * Finds the rewind point of a cut that the running Claude Code process makes
- * itself, and returns the function that records it once the cut is made. Until
- * the next prompt the dropped message is still the newest leaf of the
- * transcript, so a fork or replay without the point would bring it back. A
- * failed write is only logged: the running process has dropped the message.
+ * Records the rewind point of a cut that the running Claude Code process is
+ * about to make itself. Until the next prompt the dropped message is still the
+ * newest leaf of the transcript, so a fork or replay without the point would
+ * bring it back. Throws, with nothing changed, when the point cannot be found
+ * or written. `undo` puts `rewind.json` back when the process refuses the cut.
  */
-export async function prepareLiveCut(
+export async function stageLiveCut(
   { sessionId, cursorId }: SessionRewindRequest,
   logger: Logger,
-): Promise<() => Promise<void>> {
+): Promise<{ resumeSessionAt: string; undo: () => Promise<void> }> {
   const { visible } = await loadRewindableHistory(sessionId, logger);
   const resumeSessionAt = forkPointOf(cursorId, visible);
   const droppedPromptUuid = cursorMessageId(cursorId);
-  return async () => {
-    if (!resumeSessionAt || !droppedPromptUuid) return;
-    try {
-      await writeRewindPoint(sessionId, { resumeSessionAt, droppedPromptUuid });
-    } catch (error) {
-      logger.error(`Failed to record the cut of session ${sessionId}:`, error);
-    }
+  if (!resumeSessionAt || !droppedPromptUuid) throw new Error("unknown_cursor");
+  const previousPoint = await readRewindPoint(sessionId, logger);
+  await writeRewindPoint(sessionId, { resumeSessionAt, droppedPromptUuid });
+  return {
+    resumeSessionAt,
+    undo: () =>
+      previousPoint ? writeRewindPoint(sessionId, previousPoint) : clearRewindPoint(sessionId),
   };
 }
 
