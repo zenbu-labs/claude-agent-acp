@@ -1840,7 +1840,7 @@ export class ClaudeAcpAgent {
   private providerUpdate: Promise<void> | null = null;
   /** Per session: queue that runs mode/config changes and query restarts one at a time. */
   private readonly configurationChanges = new Map<string, Promise<void>>();
-  /** The `_session/rewind` of each session that one is running for. It never rejects. */
+  /** The `_session/rewind` or `_session/retract` of each session that one is running for. It never rejects. */
   private readonly sessionRewinds = new Map<string, Promise<void>>();
   /** The session a finished rewind left in place of the one it closed, so a prompt that still holds the old one can follow it. */
   private readonly rewoundSessions = new WeakMap<Session, Session>();
@@ -2344,6 +2344,7 @@ export class ClaudeAcpAgent {
     // Reject a bad `cwd` or prompt before copying the transcript.
     await this.validateCwd(params.cwd, params.additionalDirectories);
     clientSystemPrompt(params.systemPrompt);
+    for (let cut; (cut = this.sessionRewinds.get(params.sessionId));) await cut;
     const { sessionId } = await forkSession(params, {
       liveMessageIdToUuid: this.sessions[params.sessionId]?.messageIdToUuid,
       logger: this.logger,
@@ -2387,13 +2388,21 @@ export class ClaudeAcpAgent {
     if (!this.supportsSessionRewind()) {
       return Promise.reject(RequestError.methodNotFound(SESSION_REWIND_METHOD));
     }
-    const { sessionId } = params;
-    const rewind = (async () => {
+    return this.cuttingHistory(params.sessionId, () => this.rewindLiveSession(params));
+  }
+
+  /**
+   * Runs a cut of the session's history after the cuts and configuration changes
+   * before it. Prompts and forks of the session wait for it, so neither sees a
+   * rewind point that is taken back when Claude Code refuses the cut.
+   */
+  private cuttingHistory<T>(sessionId: string, cut: () => Promise<T>): Promise<T> {
+    const cutting = (async () => {
       // Outside the queue: a provider update queues its own restart there.
       while (this.providerUpdate) await this.providerUpdate;
-      return this.serializeConfigurationChange(sessionId, () => this.rewindLiveSession(params));
+      return this.serializeConfigurationChange(sessionId, cut);
     })();
-    const settled = rewind.then(
+    const settled = cutting.then(
       () => undefined,
       () => undefined,
     );
@@ -2401,7 +2410,7 @@ export class ClaudeAcpAgent {
     void settled.then(() => {
       if (this.sessionRewinds.get(sessionId) === settled) this.sessionRewinds.delete(sessionId);
     });
-    return rewind;
+    return cutting;
   }
 
   private rewindLiveSession(params: SessionRewindRequest): Promise<SessionRewindResponse> {
@@ -3857,7 +3866,11 @@ export class ClaudeAcpAgent {
   }
 
   /** `_session/retract` (see `session-retract.ts`). */
-  async retractMessage(params: SessionRetractRequest): Promise<SessionRetractResponse> {
+  retractMessage(params: SessionRetractRequest): Promise<SessionRetractResponse> {
+    return this.cuttingHistory(params.sessionId, () => this.retractLiveMessage(params));
+  }
+
+  private async retractLiveMessage(params: SessionRetractRequest): Promise<SessionRetractResponse> {
     const session = this.sessions[params.sessionId];
     let keptTip: string | undefined;
     const reply = await retractMessage(session, params, async () => {

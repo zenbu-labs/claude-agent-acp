@@ -46,7 +46,7 @@ export function parseSessionRetractRequest(value: unknown): SessionRetractReques
  * history before Claude Code makes it, so a cut that cannot be stored is not made.
  */
 export async function retractMessage(
-  session: { queryClosed?: boolean; query: object } | undefined,
+  session: { queryClosed?: boolean; claudeSessionId?: string; query: object } | undefined,
   { sessionId, cursorId }: SessionRetractRequest,
   stage: () => Promise<{ undo: () => Promise<void> }>,
 ): Promise<SessionRetractResponse> {
@@ -59,6 +59,9 @@ export async function retractMessage(
     );
   }
   if (session.queryClosed) return { retracted: false, reason: "session_ended" };
+  // The stored history of the session is the one from before the clear, which
+  // does not hold the message.
+  if (session.claudeSessionId !== undefined) return { retracted: false, reason: "cleared_context" };
   // The SDK sends this control request but has no typed method for it.
   const query = session.query as ControlQuery;
   if (typeof query.request !== "function") return { retracted: false, reason: "unsupported" };

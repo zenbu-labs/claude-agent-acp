@@ -2124,9 +2124,11 @@ The process is not restarted, unlike with `_session/rewind`: background tasks ke
 The cut also holds when the session is loaded or forked, before and after the next prompt.
 
 It returns `{ "retracted": false, "reason": "<reason>" }` when the conversation is unchanged.
-`session_ended` means that the Claude Code process ended, `unsupported` that the SDK cannot send the request, and `unknown_cursor` that the stored history has no such cursor.
+`session_ended` means that the Claude Code process ended, `unsupported` that the SDK cannot send the request, `unknown_cursor` that the stored history has no such cursor, and `cleared_context` that the context was cleared when a plan was accepted.
 It also returns the error when the cut cannot be written to `rewind.json`.
 Any other reason comes from Claude Code, for example `unseen_later_turn` when a turn came after the message.
+
+A prompt or fork of the session sent while the request runs waits for it.
 
 The first user message of a session has no cursor, so it cannot be taken back this way.
 ACP v2 does not have the method.
