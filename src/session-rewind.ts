@@ -250,6 +250,30 @@ export async function rewindSession(
   return { rewound: true };
 }
 
+/**
+ * Records the rewind point of a cut that the running Claude Code process is
+ * about to make itself. Until the next prompt the dropped message is still the
+ * newest leaf of the transcript, so a fork or replay without the point would
+ * bring it back. Throws, with nothing changed, when the point cannot be found
+ * or written. `undo` puts `rewind.json` back when the process refuses the cut.
+ */
+export async function stageLiveCut(
+  { sessionId, cursorId }: SessionRewindRequest,
+  logger: Logger,
+): Promise<{ resumeSessionAt: string; undo: () => Promise<void> }> {
+  const { visible } = await loadRewindableHistory(sessionId, logger);
+  const resumeSessionAt = forkPointOf(cursorId, visible);
+  const droppedPromptUuid = cursorMessageId(cursorId);
+  if (!resumeSessionAt || !droppedPromptUuid) throw new Error("unknown_cursor");
+  const previousPoint = await readRewindPoint(sessionId, logger);
+  await writeRewindPoint(sessionId, { resumeSessionAt, droppedPromptUuid });
+  return {
+    resumeSessionAt,
+    undo: () =>
+      previousPoint ? writeRewindPoint(sessionId, previousPoint) : clearRewindPoint(sessionId),
+  };
+}
+
 /** Whether Claude Code refused the cut (see `resumeDropsTurn` of the SDK options). */
 export function isRewindRefusal(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);

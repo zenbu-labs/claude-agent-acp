@@ -321,6 +321,7 @@ describe("sessionIndex negotiation", () => {
       sessionRead: { supported: true },
       steering: { supported: true, cancel: true },
       asyncTasks: { background: true },
+      sessionRetract: { supported: true },
     });
   });
 

@@ -699,6 +699,86 @@ describe("_session/rewind on v1", { timeout: 10_000 }, () => {
     );
   });
 
+  describe("_session/retract", () => {
+    const retract = (sessionId: string, cursorId = "before:u3") =>
+      agent.retractMessage({ sessionId, cursorId });
+    const pointOf = (sessionId: string) =>
+      readFile(path.join(dir, "projects", "project", sessionId, "rewind.json"), "utf8").then(
+        JSON.parse,
+        () => undefined,
+      );
+    const answer = (request: (params: any) => Promise<unknown>) =>
+      Object.assign(queries[0], { request });
+
+    it("keeps the query and moves the end cursor to the kept history", async () => {
+      const sessionId = await start();
+      agent.sessions[sessionId].lastEntryUuid = "u3";
+      answer(async () => ({ response: { rewound: true } }));
+
+      await expect(retract(sessionId)).resolves.toEqual({ retracted: true });
+      expect(queries).toHaveLength(1);
+      expect(agent.sessions[sessionId].lastEntryUuid).toBe("a2");
+      expect(await pointOf(sessionId)).toMatchObject({
+        resumeSessionAt: "a2",
+        droppedPromptUuid: "u3",
+      });
+    });
+
+    it("keeps an earlier cut when a retract sent with it is refused", async () => {
+      const sessionId = await start();
+      answer(async ({ target_message_uuid }) => ({
+        response: { rewound: target_message_uuid === "u3", reason: "unseen_later_turn" },
+      }));
+
+      const replies = await Promise.all([retract(sessionId), retract(sessionId, "before:u2")]);
+      expect(replies).toEqual([
+        { retracted: true },
+        { retracted: false, reason: "unseen_later_turn" },
+      ]);
+      expect(await pointOf(sessionId)).toMatchObject({ droppedPromptUuid: "u3" });
+    });
+
+    it("makes a fork and a prompt wait until a refused cut is taken back", async () => {
+      const sessionId = await start();
+      const asked = deferred();
+      const gate = deferred();
+      answer(async () => {
+        asked.resolve();
+        await gate.promise;
+        return { response: { rewound: false, reason: "unseen_later_turn" } };
+      });
+      const retracting = retract(sessionId);
+      await asked.promise;
+      expect(await pointOf(sessionId)).toMatchObject({ droppedPromptUuid: "u3" });
+
+      let forked = false;
+      const forking = agent
+        .unstable_forkSession({ sessionId, cwd: dir, mcpServers: [] })
+        .catch(() => undefined)
+        .finally(() => (forked = true));
+      const prompting = prompt(sessionId);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(forked).toBe(false);
+      expect(queries[0].prompts).toEqual([]);
+
+      gate.resolve();
+      await expect(retracting).resolves.toMatchObject({ retracted: false });
+      expect(await pointOf(sessionId)).toBeUndefined();
+      await Promise.all([forking, prompting]);
+      expect(queries[0].prompts).toHaveLength(1);
+    });
+
+    it("is refused after the context was cleared", async () => {
+      const sessionId = await start();
+      agent.sessions[sessionId].claudeSessionId = "fresh";
+
+      await expect(retract(sessionId)).resolves.toEqual({
+        retracted: false,
+        reason: "cleared_context",
+      });
+    });
+  });
+
   describe("refusals", () => {
     it("answers busy while a turn runs", async () => {
       const sessionId = await start();
