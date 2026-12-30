@@ -42,7 +42,8 @@
  *   not: the agent now serves `session/options` and takes `configOptions` on
  *   session setup requests.
  * - The `initialize` response also advertises `_meta.sessionRead` for
- *   `_session/read`, and `_meta.asyncTasks` for `_session/async_task/background`.
+ *   `_session/read`, `_meta.asyncTasks` for `_session/async_task/background`, and
+ *   `_meta.sessionRetract` for `_session/retract`.
  * - The `initialize` response also advertises
  *   `agentCapabilities.mcpCapabilities.acp`, which origin/main did not: the
  *   agent now takes MCP servers that the client serves over the ACP
@@ -290,7 +291,7 @@ function withoutAgentCapability(record: Recorded, group: string, key: string): R
   } as Recorded;
 }
 
-/** Drops the new `_session/read` and `_session/async_task/background` capabilities from an `initialize` response. */
+/** Drops the new `_session/read`, `_session/async_task/background` and `_session/retract` capabilities from an `initialize` response. */
 function withoutNewMetaCapabilities(record: Recorded): Recorded {
   if (record.kind !== "initialize") return record;
   const payload = record.payload as Json;
@@ -298,7 +299,10 @@ function withoutNewMetaCapabilities(record: Recorded): Recorded {
   if (!meta) return record;
   return {
     ...record,
-    payload: { ...payload, _meta: without(without(meta, "sessionRead"), "asyncTasks") },
+    payload: {
+      ...payload,
+      _meta: ["sessionRead", "asyncTasks", "sessionRetract"].reduce(without, meta),
+    },
   };
 }
 

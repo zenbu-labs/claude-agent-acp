@@ -2108,6 +2108,28 @@ The request fails with `-32602` for:
 
 A `sessionId` that is not held by the agent fails with `-32002`.
 
+## Session retract
+
+The client sends `_session/retract` to take back a user message that it stopped before Claude answered:
+
+```json
+{ "sessionId": "0f7c…", "cursorId": "before:<uuid of the user message>" }
+```
+
+The adapter announces `_meta.sessionRetract: { "supported": true }` in the `initialize` response, to every client.
+The client sends `session/cancel` first and waits for the response of the prompt.
+
+The adapter asks the running Claude Code process to drop the message (`rewind_conversation`) and returns `{ "retracted": true }`.
+The process is not restarted, unlike with `_session/rewind`: background tasks keep running and still report to the session.
+The cut also holds when the session is loaded or forked, before and after the next prompt.
+
+It returns `{ "retracted": false, "reason": "<reason>" }` when the conversation is unchanged.
+`session_ended` means that the Claude Code process ended, and `unsupported` that the SDK cannot send the request.
+Any other reason comes from Claude Code, for example `unseen_later_turn` when a turn came after the message.
+
+The first user message of a session has no cursor, so it cannot be taken back this way.
+ACP v2 does not have the method.
+
 ## Presentation hints
 
 Each session mode and each value of the mode config option carries `_meta.jetbrains.air.kind`:

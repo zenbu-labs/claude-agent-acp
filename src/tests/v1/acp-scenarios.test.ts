@@ -556,6 +556,7 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
         sessionRead: { supported: true },
         steering: { supported: true, cancel: true },
         asyncTasks: { background: true },
+        sessionRetract: { supported: true },
       });
     });
 
@@ -611,6 +612,7 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
         sessionRead: { supported: true, subagents: {}, filters: { subagents: {} } },
         steering: { supported: true, cancel: true },
         asyncTasks: { background: true },
+        sessionRetract: { supported: true },
       });
       const session = air("session-setup").find((record) => record.kind === "newSession")!
         .payload as Record<string, any>;

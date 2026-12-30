@@ -189,6 +189,14 @@ import {
   type AsyncTaskBackgroundResponse,
 } from "./async-task-background.js";
 import {
+  parseSessionRetractRequest,
+  retractMessage,
+  SESSION_RETRACT_CAPABILITY,
+  SESSION_RETRACT_METHOD,
+  type SessionRetractRequest,
+  type SessionRetractResponse,
+} from "./session-retract.js";
+import {
   CONTEXT_USAGE_METHOD,
   parseContextUsageRequest,
   readContextUsage,
@@ -270,6 +278,7 @@ import {
   cutAtRewindPoint,
   loadRewindableHistory,
   parseSessionRewindRequest,
+  prepareLiveCut,
   prepareRewoundResume,
   rewindSession,
   SESSION_REWIND_METHOD,
@@ -2188,6 +2197,7 @@ export class ClaudeAcpAgent {
           cancel: true,
         },
         asyncTasks: ASYNC_TASK_BACKGROUND_CAPABILITY,
+        sessionRetract: SESSION_RETRACT_CAPABILITY,
       },
     };
   }
@@ -3844,6 +3854,16 @@ export class ClaudeAcpAgent {
       else await session.settleWithdrawnSteer?.(turn);
     }
     return { cancelled: true };
+  }
+
+  /** `_session/retract` (see `session-retract.ts`). */
+  async retractMessage(params: SessionRetractRequest): Promise<SessionRetractResponse> {
+    const reply = await retractMessage(this.sessions[params.sessionId], params, () =>
+      prepareLiveCut(params, this.logger),
+    );
+    // The client drops the message, which the anchor of the next cursor may name.
+    if (reply.retracted) this.lastEntities.rewind(params.sessionId, params.cursorId);
+    return reply;
   }
 
   /** `_session/context_usage`, answered by the session's own Claude Code process. */
@@ -12825,6 +12845,11 @@ export function v1AgentApp(
       ASYNC_TASK_BACKGROUND_METHOD,
       { parse: parseAsyncTaskBackgroundRequest },
       (ctx) => backgroundToolCall(agent.sessions[ctx.params.sessionId], ctx.params.toolCallId),
+    )
+    .onRequest<SessionRetractRequest, SessionRetractResponse>(
+      SESSION_RETRACT_METHOD,
+      { parse: parseSessionRetractRequest },
+      ofRootSession("retract", (ctx) => agent.retractMessage(ctx.params)),
     )
     .onRequest<ContextUsageRequest, ContextUsageResponse>(
       CONTEXT_USAGE_METHOD,
